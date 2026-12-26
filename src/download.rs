@@ -1,5 +1,5 @@
 //! Bounded WinHTTP downloads shared by the desktop app and web setup.
-//! Only fetch_release_zip can follow a redirect, and only to GitHub's CDN.
+//! Only fetch_release_exe can follow a redirect, and only to GitHub's CDN.
 use std::{
     ffi::c_void,
     io::Write,
@@ -12,14 +12,45 @@ pub(crate) const GITHUB_FEED: &str =
     "https://api.github.com/repos/knife8435/sidestep/releases/latest";
 const RELEASES: &str = "https://github.com/knife8435/sidestep/releases";
 pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
-pub(crate) const FILENAME: &str = "Sidestep-Portable-win-x64.zip";
+pub(crate) const FILENAME: &str = "Sidestep-Portable-win-x64.exe";
 const LOCATION_LIMIT: usize = 8192;
 pub(crate) const MANIFEST_LIMIT: usize = 64 * 1024;
-pub(crate) const ZIP_LIMIT: usize = 64 * 1024 * 1024;
+pub(crate) const EXE_MIN: usize = 96;
+pub(crate) const EXE_LIMIT: usize = 64 * 1024 * 1024;
 pub(crate) const NO_RELEASE: &str = "No published release yet.";
 pub(crate) const UNREACHABLE: &str = "Update service unavailable. Try again later.";
-pub(crate) const SAVE_FAILED: &str = "Could not save ZIP. Check the data folder.";
+pub(crate) const SAVE_FAILED: &str = "Could not save EXE. Check the data folder.";
 type Outcome<T> = Result<T, &'static str>;
+
+/// A format check for this x64 build, independent of the required size
+/// and SHA-256 verification. Never load or run a download to inspect it.
+pub(crate) fn windows_x64_exe(bytes: &[u8]) -> bool {
+    if bytes.len() < EXE_MIN || !bytes.starts_with(b"MZ") {
+        return false;
+    }
+    let offset = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize;
+    let Some(pe) = bytes.get(offset..) else {
+        return false;
+    };
+    if offset < 64 || pe.len() < 26 || !pe.starts_with(b"PE\0\0\x64\x86") {
+        return false;
+    }
+    let flags = u16::from_le_bytes([pe[22], pe[23]]);
+    // IMAGE_FILE_EXECUTABLE_IMAGE, not IMAGE_FILE_DLL, and PE32+.
+    flags & 0x2002 == 0x0002 && pe[24..26] == [0x0b, 0x02]
+}
+
+#[cfg(test)]
+pub(crate) fn exe_fixture() -> Vec<u8> {
+    // Same inert header as the loopback mock. No sections or program.
+    let mut bytes = vec![0; EXE_MIN];
+    bytes[..2].copy_from_slice(b"MZ");
+    bytes[60] = 64;
+    bytes[64..70].copy_from_slice(b"PE\0\0\x64\x86");
+    bytes[86] = 2;
+    bytes[88..90].copy_from_slice(&[0x0b, 0x02]);
+    bytes
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct Endpoint {
@@ -278,21 +309,21 @@ pub(crate) fn version(s: &str) -> Option<[u16; 3]> {
     parts.next().is_none().then_some(number)
 }
 
-pub(crate) fn github_zip(number: &str) -> String {
+pub(crate) fn github_exe(number: &str) -> String {
     format!("{RELEASES}/download/v{number}/{FILENAME}")
 }
 
 /// Download the pinned, version-specific portable asset, never "latest".
 /// Callers must check the exact byte count and SHA-256 before using it.
-pub(crate) fn fetch_release_zip(
+pub(crate) fn fetch_release_exe(
     number: &str,
     size: usize,
     writer: &mut impl Write,
 ) -> Result<(), &'static str> {
-    if version(number).is_none() || !(22..=ZIP_LIMIT).contains(&size) {
-        return Err("Invalid release version or ZIP size.");
+    if version(number).is_none() || !(EXE_MIN..=EXE_LIMIT).contains(&size) {
+        return Err("Invalid release version or EXE size.");
     }
-    let asset = Endpoint::parse(&github_zip(number)).ok_or(UNREACHABLE)?;
+    let asset = Endpoint::parse(&github_exe(number)).ok_or(UNREACHABLE)?;
     if let Some(cdn) = asset.get_once(size, writer, true)? {
         cdn.get(size, writer)?;
     }
@@ -304,9 +335,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_wrong_or_truncated_exe_headers() {
+        let sample = exe_fixture();
+        assert!(windows_x64_exe(&sample));
+        for end in 0..EXE_MIN {
+            assert!(!windows_x64_exe(&sample[..end]));
+        }
+        for (offset, value) in [
+            (0, 0),
+            (60, 8),
+            (63, 255),
+            (64, 0),
+            (68, 0x4c),
+            (86, 0),
+            (87, 0x20),
+            (89, 1),
+        ] {
+            let mut changed = sample.clone();
+            changed[offset] = value;
+            assert!(!windows_x64_exe(&changed), "changed offset {offset}");
+        }
+    }
+
+    #[test]
     fn github_redirect_policy() {
         let source = Endpoint::parse(GITHUB_FEED).unwrap();
-        let asset = Endpoint::parse(&github_zip("1.0.0")).unwrap();
+        let asset = Endpoint::parse(&github_exe("1.0.0")).unwrap();
         let signed = "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?a=%2B&b=2";
         let location = || Some(signed.to_string());
         assert_eq!(
@@ -339,7 +393,7 @@ mod tests {
 
     #[test]
     fn pinned_release_url_and_input_limits() {
-        assert_eq!(github_zip("1.0.0"), "https://github.com/knife8435/sidestep/releases/download/v1.0.0/Sidestep-Portable-win-x64.zip");
+        assert_eq!(github_exe("1.0.0"), "https://github.com/knife8435/sidestep/releases/download/v1.0.0/Sidestep-Portable-win-x64.exe");
         // Fail before opening any connection for a bad build-time pin.
         let mut bytes = Vec::new();
         for invalid in [
@@ -352,10 +406,10 @@ mod tests {
             "1.0.0?x",
             "65536.0.0",
         ] {
-            assert!(fetch_release_zip(invalid, 100, &mut bytes).is_err());
+            assert!(fetch_release_exe(invalid, 100, &mut bytes).is_err());
         }
-        for invalid in [0, 21, ZIP_LIMIT + 1, usize::MAX] {
-            assert!(fetch_release_zip("1.0.0", invalid, &mut bytes).is_err());
+        for invalid in [0, EXE_MIN - 1, EXE_LIMIT + 1, usize::MAX] {
+            assert!(fetch_release_exe("1.0.0", invalid, &mut bytes).is_err());
         }
         assert!(bytes.is_empty());
     }

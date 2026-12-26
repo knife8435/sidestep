@@ -1,6 +1,6 @@
 //! Short-lived, private source directory for the Windows Installer transaction.
 use crate::{
-    payload::{Files, MSI},
+    payload::{VerifiedExe, MSI},
     Outcome,
 };
 use std::{
@@ -102,11 +102,11 @@ fn write_file(path: &Path, bytes: &[u8]) -> io::Result<File> {
 }
 
 impl Stage {
-    pub fn prepare(files: Files) -> Outcome<Self> {
-        Self::new(files, MSI).map_err(|_| WRITE_ERROR)
+    pub fn prepare(exe: VerifiedExe) -> Outcome<Self> {
+        Self::new(exe, MSI).map_err(|_| WRITE_ERROR)
     }
 
-    fn new(files: Files, database: &[u8]) -> io::Result<Self> {
+    fn new(exe: VerifiedExe, database: &[u8]) -> io::Result<Self> {
         let mut id = GUID::from_u128(0);
         if unsafe { CoCreateGuid(&mut id) } < 0 {
             return Err(io::Error::other("Could not allocate setup directory"));
@@ -123,14 +123,14 @@ impl Stage {
             root,
             locks: Vec::new(),
         };
-        for (name, data) in files {
-            let path = stage.root.join(name);
-            fs::create_dir_all(path.parent().unwrap())?;
-            stage.locks.push(write_file(&path, &data)?);
+        // All names and the marker originate in Setup, never in a response.
+        for (name, data) in [
+            ("Sidestep.exe", exe.bytes()),
+            ("Sidestep.installed", b"Sidestep installed"),
+            ("Sidestep.msi", database),
+        ] {
+            stage.locks.push(write_file(&stage.root.join(name), data)?);
         }
-        stage
-            .locks
-            .push(write_file(&stage.root.join("Sidestep.msi"), database)?);
         Ok(stage)
     }
 
@@ -177,12 +177,18 @@ mod tests {
     #[test]
     fn installed_layout_source_locks_command_and_cleanup() {
         let (pin, data) = crate::payload::fixture();
-        let stage = Stage::new(pin.verify(&data).unwrap(), b"test database").unwrap();
+        let stage = Stage::new(pin.verify(data.clone()).unwrap(), b"test database").unwrap();
         let root = stage.root.clone();
-        assert_eq!(fs::read(root.join("docs/USAGE.md")).unwrap(), b"usage");
+        assert_eq!(fs::read(root.join("Sidestep.exe")).unwrap(), data);
+        assert_eq!(
+            fs::read(root.join("Sidestep.installed")).unwrap(),
+            b"Sidestep installed"
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
         assert!(root.join("Sidestep.msi").exists());
         assert!(!root.join("Sidestep.portable").exists());
         assert!(fs::write(root.join("Sidestep.exe"), b"changed").is_err());
+        assert!(fs::remove_file(root.join("Sidestep.installed")).is_err());
         for desktop in [false, true] {
             let cmd = stage.command(desktop).unwrap();
             let exe = Path::new(cmd.get_program());

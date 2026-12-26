@@ -214,15 +214,15 @@ fn live_update() {
         a.updates.title(),
         format!("Update to {}", crate::update::next_version())
     );
-    assert_eq!(a.updates.action(), Some("Download portable ZIP"));
+    assert_eq!(a.updates.action(), Some("Download portable EXE"));
     a.command(Command::Download, POINT::default());
     dispatch_worker(&mut a, native::UPDATE);
-    assert_eq!(a.updates.action(), Some("Show downloaded ZIP"));
+    assert_eq!(a.updates.action(), Some("Show downloaded EXE"));
     a.quit();
     drop(a);
     let mut a = fixture.app();
     dispatch_worker(&mut a, native::UPDATE);
-    assert_eq!(a.updates.action(), Some("Show downloaded ZIP"));
+    assert_eq!(a.updates.action(), Some("Show downloaded EXE"));
     a.command(Command::Auto, POINT::default());
     a.quit();
     drop(a);
@@ -231,7 +231,7 @@ fn live_update() {
     assert!(a.updates.action().is_none());
     a.command(Command::Check, POINT::default());
     dispatch_worker(&mut a, native::UPDATE);
-    assert_eq!(a.updates.action(), Some("Show downloaded ZIP"));
+    assert_eq!(a.updates.action(), Some("Show downloaded EXE"));
     a.quit();
     println!("Rust host startup, download, cached restart, opt-out and manual recheck passed.");
 }

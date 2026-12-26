@@ -6,10 +6,14 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const manifest = require('./manifest.example.json');
 
-// The checked-in example ZIP contains one plain text README.
-const fixture = {
-  rust: 'UEsDBBQAAAAAAAAAmV0G5TGjOgAAADoAAAAKAAAAUkVBRE1FLnR4dFNpZGVzdGVwIFJ1c3QgbW9jayB1cGRhdGUuIE5vIGV4ZWN1dGFibGVzLiBEbyBub3QgaW5zdGFsbC5QSwECFAAUAAAAAAAAAJldBuUxozoAAAA6AAAACgAAAAAAAAAAAAAAAAAAAAAAUkVBRE1FLnR4dFBLBQYAAAAAAQABADgAAABiAAAAAAA='
-};
+// Inert x64 header fixture matching download::exe_fixture. No sections or code.
+const fixture = Buffer.alloc(96);
+fixture.write('MZ');
+fixture.writeUInt32LE(64, 60);
+fixture.write('PE', 64);
+fixture.writeUInt16LE(0x8664, 68);
+fixture.writeUInt16LE(2, 86);
+fixture.writeUInt16LE(0x20b, 88);
 const cargo = readFileSync(join(__dirname, '..', 'Cargo.toml'), 'utf8');
 const [, current, major, minor, patch] = cargo.match(/^version\s*=\s*"((\d+)\.(\d+)\.(\d+))"\s*$/m);
 manifest.version = major + '.' + minor + '.' + (Number(patch) + 1);
@@ -28,12 +32,13 @@ const payloads = new Map();
 const counts = Object.create(null);
 for (const [name, asset] of Object.entries(manifest.assets)) {
   const path = new URL(asset.url).pathname;
-  if (name !== 'rust' || path !== '/Sidestep-Portable-win-x64.zip') throw Error('Unexpected example asset');
-  const data = artifacts ? readFileSync(join(artifacts, path.slice(1))) : Buffer.from(fixture[name], 'base64');
+  if (name !== 'rust' || path !== '/Sidestep-Portable-win-x64.exe') throw Error('Unexpected example asset');
+  const data = artifacts ? readFileSync(join(artifacts, path.slice(1))) : fixture;
   const hash = createHash('sha256').update(data).digest('hex');
-  if (!artifacts && hash !== asset.sha256) throw Error('Example manifest hash mismatch for ' + name);
-  if (data.length > 64 * 1024 * 1024) throw Error('ZIP exceeds 64 MiB');
+  if (!artifacts && (hash !== asset.sha256 || data.length !== asset.size)) throw Error('Example manifest mismatch for ' + name);
+  if (data.length < 96 || data.length > 64 * 1024 * 1024) throw Error('Invalid EXE size');
   payloads.set(path, data);
+  asset.size = data.length;
   asset.sha256 = hash;
 }
 const server = createServer((request, response) => {
@@ -47,7 +52,7 @@ const server = createServer((request, response) => {
   if (path === '/stats') return send(200, counts);
   const key = payloads.has(path) || /^\/[a-z-]{1,20}\.json$/.test(path) ? path : 'other';
   counts[key] = (counts[key] || 0) + 1;
-  if (payloads.has(path)) return send(200, payloads.get(path), 'application/zip');
+  if (payloads.has(path)) return send(200, payloads.get(path), 'application/octet-stream');
   switch (path) {
     case '/manifest.json': return send(200, manifest);
     case '/slow.json': return setTimeout(() => send(200, manifest), 1500);

@@ -2,8 +2,8 @@
 //! Network and file I/O happen on a worker. Only a completed result is posted back.
 pub(crate) use crate::download::GITHUB_FEED;
 use crate::download::{
-    fetch_release_zip, github_zip, version, Endpoint, FILENAME, INSTALLED, MANIFEST_LIMIT,
-    NO_RELEASE, SAVE_FAILED, UNREACHABLE, ZIP_LIMIT,
+    fetch_release_exe, github_exe, version, windows_x64_exe, Endpoint, EXE_LIMIT, EXE_MIN,
+    FILENAME, INSTALLED, MANIFEST_LIMIT, NO_RELEASE, SAVE_FAILED, UNREACHABLE,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -36,7 +36,7 @@ mod tests;
 const INVALID: &str = "Invalid release manifest.";
 const INVALID_URL: &str = "Check UpdateUrl in preferences.json.";
 const NO_URL: &str = "Set UpdateUrl in preferences.json.";
-const NO_MATCH: &str = "ZIP verification failed. Nothing installed.";
+const NO_MATCH: &str = "EXE verification failed. Nothing installed.";
 type Outcome<T> = Result<T, &'static str>;
 
 impl Endpoint {
@@ -60,10 +60,19 @@ struct Release {
     number: String,
     asset: Endpoint,
     digest: String,
-    github_size: Option<usize>,
+    size: usize,
+    github: bool,
 }
 
 impl Release {
+    fn size(entry: &Value) -> Outcome<usize> {
+        entry["size"]
+            .as_u64()
+            .filter(|&n| (EXE_MIN as u64..=EXE_LIMIT as u64).contains(&n))
+            .map(|n| n as usize)
+            .ok_or(INVALID)
+    }
+
     fn parse(origin: &Endpoint, json: &[u8]) -> Outcome<Option<Self>> {
         if json.len() > MANIFEST_LIMIT {
             return Err(INVALID);
@@ -86,14 +95,19 @@ impl Release {
             .and_then(Endpoint::parse)
             .ok_or(INVALID)?;
         let digest = entry["sha256"].as_str().ok_or(INVALID)?;
-        if !asset.same_origin(origin) || !digest_valid(digest) {
+        let path = asset.path.split('?').next().unwrap_or_default();
+        if !asset.same_origin(origin)
+            || !path.to_ascii_lowercase().ends_with(".exe")
+            || !digest_valid(digest)
+        {
             return Err(INVALID);
         }
         Ok(Some(Self {
             number: number.into(),
             asset,
             digest: digest.into(),
-            github_size: None,
+            size: Self::size(entry)?,
+            github: false,
         }))
     }
 
@@ -110,7 +124,7 @@ impl Release {
         if version(number).ok_or(INVALID)? <= version(INSTALLED).ok_or(INVALID)? {
             return Ok(None);
         }
-        // The stable release must provide exactly one uploaded Windows ZIP.
+        // The stable release must provide exactly one matching portable EXE.
         // Reconstruct its URL from a validated version. A server-specified
         // URL never controls where GitHub downloads begin.
         let mut matching = root["assets"]
@@ -119,17 +133,13 @@ impl Release {
             .iter()
             .filter(|entry| entry["name"] == FILENAME);
         let entry = matching.next().ok_or(INVALID)?;
-        let url = github_zip(number);
+        let url = github_exe(number);
         if matching.next().is_some()
             || entry["state"] != "uploaded"
             || entry["browser_download_url"].as_str() != Some(url.as_str())
         {
             return Err(INVALID);
         }
-        let size = entry["size"]
-            .as_u64()
-            .filter(|&n| (22..=ZIP_LIMIT as u64).contains(&n))
-            .ok_or(INVALID)?;
         let digest = entry["digest"]
             .as_str()
             .and_then(|s| s.strip_prefix("sha256:"))
@@ -139,7 +149,8 @@ impl Release {
             number: number.into(),
             asset: Endpoint::parse(&url).ok_or(INVALID)?,
             digest: digest.into(),
-            github_size: Some(size as usize),
+            size: Self::size(entry)?,
+            github: true,
         }))
     }
 
@@ -177,14 +188,14 @@ impl Release {
         };
         // Keep the cache small and revalidate through the same parser as a
         // live response. No post body, author details or signed URL is saved.
-        let cached = if let Some(size) = release.github_size {
+        let cached = if release.github {
             serde_json::json!({
                 "check": check,
                 "tag_name": format!("v{}",release.number),
                 "draft": false, "prerelease": false,
                 "assets": [{
-                    "name": FILENAME, "state":"uploaded", "size":size,
-                    "browser_download_url":github_zip(&release.number),
+                    "name": FILENAME, "state":"uploaded", "size":release.size,
+                    "browser_download_url":github_exe(&release.number),
                     "digest":format!("sha256:{}",release.digest)
                 }]
             })
@@ -194,7 +205,7 @@ impl Release {
             let url = format!("{scheme}://{}:{}{}", asset.host, asset.port, asset.path);
             serde_json::json!({
                 "check": check, "version": release.number,
-                "assets": {"rust": {"url":url, "sha256":release.digest}}
+                "assets": {"rust": {"url":url, "sha256":release.digest, "size":release.size}}
             })
         };
         let data = serde_json::to_vec(&cached)?;
@@ -237,26 +248,23 @@ impl Release {
     }
 
     fn verify(&self, file: &mut File) -> Outcome<()> {
-        let len = file.metadata().map_err(|_| SAVE_FAILED)?.len();
-        let mut buffer = [0u8; 32768];
-        if !(22..=ZIP_LIMIT as u64).contains(&len)
-            || self.github_size.is_some_and(|size| len != size as u64)
-            || file.read_exact(&mut buffer[..4]).is_err()
-            || &buffer[..4] != b"PK\x03\x04"
-        {
+        if file.metadata().map_err(|_| SAVE_FAILED)?.len() != self.size as u64 {
             return Err(NO_MATCH);
         }
-        file.rewind().map_err(|_| SAVE_FAILED)?;
-        let mut hash = Sha256::new();
-        let mut reader = file.take(ZIP_LIMIT as u64 + 1);
-        loop {
-            let n = reader.read(&mut buffer).map_err(|_| SAVE_FAILED)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buffer[..n]);
+        // Sidestep's MSVC header fits in the first chunk. Stream the digest
+        // so checking a cached update doesn't allocate another copy of it.
+        let mut buffer = [0u8; 32768];
+        let first = self.size.min(buffer.len());
+        file.read_exact(&mut buffer[..first])
+            .map_err(|_| NO_MATCH)?;
+        if !windows_x64_exe(&buffer[..first]) {
+            return Err(NO_MATCH);
         }
-        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&self.digest) {
+        let mut hash = Sha256::new();
+        hash.update(&buffer[..first]);
+        let rest = (self.size - first) as u64;
+        let count = std::io::copy(&mut file.take(rest + 1), &mut hash).map_err(|_| SAVE_FAILED)?;
+        if count != rest || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&self.digest) {
             return Err(NO_MATCH);
         }
         Ok(())
@@ -301,10 +309,10 @@ impl Release {
             .open(&staging)
             .map_err(|_| SAVE_FAILED)?;
         let result = (|| {
-            if let Some(size) = self.github_size {
-                fetch_release_zip(&self.number, size, &mut file)?;
+            if self.github {
+                fetch_release_exe(&self.number, self.size, &mut file)?;
             } else {
-                self.asset.get(ZIP_LIMIT, &mut file)?;
+                self.asset.get(self.size, &mut file)?;
             }
             file.rewind().map_err(|_| SAVE_FAILED)?;
             self.verify(&mut file)?;
@@ -396,9 +404,9 @@ impl Updater {
     pub fn action(&self) -> Option<&'static str> {
         self.available.as_ref().map(|_| {
             if self.downloaded.is_some() {
-                "Show downloaded ZIP"
+                "Show downloaded EXE"
             } else {
-                "Download portable ZIP"
+                "Download portable EXE"
             }
         })
     }
@@ -482,15 +490,22 @@ impl Updater {
         if self.busy() {
             return;
         }
-        if let Some(path) = &self.downloaded {
-            if !path.is_file() {
-                self.downloaded = None;
-                self.status = "ZIP moved or removed. Download again.".into();
-            } else if let Err(msg) = reveal(path) {
-                self.status = msg.into();
-            }
-        } else if let Some(release) = self.available.clone() {
-            let root = self.root.clone();
+        let Some(release) = self.available.clone() else {
+            return;
+        };
+        let root = self.root.clone();
+        if self.downloaded.take().is_some() {
+            // A cached executable may have changed while the app was open.
+            // Recheck before selecting it in Explorer. Never launch the file.
+            self.status = "Verifying download…".into();
+            self.start(move || {
+                let path = release
+                    .verified_copy(&root)?
+                    .ok_or("EXE moved or removed. Download again.")?;
+                reveal(&path)?;
+                Ok(Completed::Download(path))
+            });
+        } else {
             self.status = "Downloading and verifying…".into();
             self.start(move || release.download(&root).map(Completed::Download));
         }
@@ -530,7 +545,7 @@ impl Updater {
         self.status = match result {
             Ok(Completed::Check(Some(release), copy, _)) => {
                 let text = if copy.is_some() {
-                    "ZIP verified. Install manually.".into()
+                    "EXE verified. Install manually.".into()
                 } else {
                     format!("Version {} available.", release.number)
                 };
@@ -542,7 +557,7 @@ impl Updater {
             Ok(Completed::Check(None, _, false)) => format!("Up to date · {INSTALLED}"),
             Ok(Completed::Download(path)) => {
                 self.downloaded = Some(path);
-                "ZIP verified. Install manually.".into()
+                "EXE verified. Install manually.".into()
             }
             Err(message) => message.into(),
         };

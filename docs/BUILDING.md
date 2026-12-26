@@ -55,14 +55,14 @@ Use the files in `dist\` for distribution. Pass `-OutputDirectory` to the packag
 
 | File | Purpose |
 | --- | --- |
-| `Sidestep-Portable-win-x64.exe` | Single-file build with the `standalone` feature and embedded notices. Always stores data beside the executable. |
-| `Sidestep-Portable-win-x64.zip` | Standard build with a portable marker, guides, licenses and adapters. Also supplies Setup and the app updater. |
-| `Sidestep-Setup-win-x64.exe` | Web installer with the `web-setup` feature, Windows Installer database and the expected ZIP length and SHA-256. |
-| `SHA256SUMS.txt` | One SHA-256 entry for each of the three downloads. |
+| `Sidestep-Portable-win-x64.exe` | Single-file build with the `standalone` feature and embedded notices. Runs directly and supplies the app for Setup and updates. |
+| `Sidestep-Setup-win-x64.exe` | Online installer built with `web-setup`. Embeds the Windows Installer database and the portable EXE’s exact size and SHA-256. |
 
-Packaging links the VC runtime statically, checks the Windows version resources and architecture, collects notices and verifies the ZIP entries. The script builds Setup against that exact ZIP. A bare Cargo build of `SidestepSetup` lacks the release data required to install. Publish all four outputs from the same run, without repacking the ZIP.
+Packaging links the VC runtime statically, checks the Windows version resources and architecture, and collects notices. A bare Cargo build of `SidestepSetup` lacks the release data required to install. Publish both EXEs unchanged from the same packaging run.
 
-The verification commands use the actual ZIP with a local update server and check the installer package without installing Sidestep. See the [release guide](RELEASING.md) for the GitHub download check.
+The portable EXE stores settings in `data\` beside it. Setup downloads that EXE from its own release, verifies it and installs it as `Sidestep.exe` with a `Sidestep.installed` marker for AppData storage. The guides and [optional adapters](../adapters/README.md) stay in the source repository.
+
+The verification commands serve the portable EXE from a local update server and check the installer package without installing Sidestep. See the [release guide](RELEASING.md) for the GitHub download check.
 
 ## Source map
 
@@ -76,7 +76,7 @@ The verification commands use the actual ZIP with a local update server and chec
 | `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Event priority, local HTTP and agent connections |
 | `src/update.rs`, `src/download.rs`, `updates/` | Update checks, shared WinHTTP downloads and the local test server |
 | `src/setup/`, `scripts/setup-msi.ps1`, `scripts/test-msi.ps1` | Web installer, per-user Windows Installer database and package checks |
-| `scripts/test-downloads.ps1` | Local checksums, package verification and corruption tests |
+| `scripts/test-downloads.ps1` | Local Setup and EXE verification and corruption tests |
 | `build.rs`, `sidestep.rc`, `resources/` | Windows resources generated using the Cargo version |
 | `third_party/libwebp/` | Embedded decoder DLLs, hashes and license |
 

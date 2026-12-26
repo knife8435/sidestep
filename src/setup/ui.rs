@@ -1,5 +1,5 @@
 //! Native, DPI-aware Windows setup dialogs. No browser or script runtime.
-use crate::{download::INSTALLED, Files, Outcome};
+use crate::{download::INSTALLED, Outcome, VerifiedExe};
 use std::{
     cell::Cell,
     mem::size_of,
@@ -43,7 +43,7 @@ fn dialog() -> TASKDIALOGCONFIG {
 pub fn confirm(bytes: usize, offer_desktop: bool) -> Outcome<Option<bool>> {
     let title = wide(&format!("Install Sidestep {INSTALLED}"));
     let body = wide(&format!(
-        "Setup will download {:.1} MB from github.com/knife8435/sidestep and verify the files.\r\n\r\nQuit Sidestep first. Setup adds Sidestep to the Start menu for your Windows account.",
+        "Setup will download the Sidestep app ({:.1} MB) from github.com/knife8435/sidestep and verify it.\r\n\r\nQuit Sidestep first. Setup adds Sidestep to the Start menu for your Windows account.",
         bytes as f64 / 1_000_000.0
     ));
     let action = TASKDIALOG_BUTTON {
@@ -72,7 +72,7 @@ pub fn confirm(bytes: usize, offer_desktop: bool) -> Outcome<Option<bool>> {
 }
 
 struct Progress<'a> {
-    worker: &'a JoinHandle<Outcome<Files>>,
+    worker: &'a JoinHandle<Outcome<VerifiedExe>>,
     received: &'a AtomicUsize,
     total: usize,
     finished: Cell<bool>,
@@ -98,7 +98,7 @@ unsafe extern "system" fn tick(hwnd: HWND, msg: u32, _: usize, _: isize, data: i
 }
 
 pub fn progress(
-    worker: &JoinHandle<Outcome<Files>>,
+    worker: &JoinHandle<Outcome<VerifiedExe>>,
     received: &AtomicUsize,
     total: usize,
 ) -> Outcome<bool> {

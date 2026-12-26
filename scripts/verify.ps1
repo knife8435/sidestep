@@ -45,7 +45,7 @@ try {
     # Both the engine and the live app do one startup check and one
     # explicit recheck. Restoring a cached offer must issue no requests.
     if ($stats.'/manifest.json' -ne 4 -or $stats.'/current.json' -ne 1 -or
-        $stats.'/Sidestep-Portable-win-x64.zip' -ne 3 -or $stats.'/bad-hash.json' -ne 1) {
+        $stats.'/Sidestep-Portable-win-x64.exe' -ne 3 -or $stats.'/bad-hash.json' -ne 1) {
         throw "Unexpected update requests. $($stats | ConvertTo-Json -Compress)"
     }
     Write-Output 'Verified the local update check, download, opt-out, cache, checksum rejection and offline behavior.'

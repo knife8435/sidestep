@@ -499,8 +499,8 @@ mod tests {
             let title = format!("Update to {next}");
             let offer = format!("Version {next} available.");
             for (status, action) in [
-                (offer.as_str(), "Download portable ZIP"),
-                ("ZIP verified. Install manually.", "Show downloaded ZIP"),
+                (offer.as_str(), "Download portable EXE"),
+                ("EXE verified. Install manually.", "Show downloaded EXE"),
             ] {
                 update_completed(&title, status, Some(action));
                 assert_eq!(GetSubMenu(root, 8), sub);

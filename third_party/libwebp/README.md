@@ -4,7 +4,7 @@ Sidestep uses libwebp 1.6.0 for still WebP images and individual frames of anima
 
 The [1.6.0-1 package archive](https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-libwebp-1.6.0-1-any.pkg.tar.zst) has SHA-256 `360b1690d41eb497dfe50526460a2424600a6a806cbb76c5b0fec9f14623ac59`. The DLLs are unchanged copies from `mingw64/bin/`. The license is `mingw64/share/licenses/libwebp/COPYING`.
 
-[The decoder](../../src/sprites/webp.rs) embeds both files at compile time. When it needs WebP, it extracts the pair into a temporary directory and loads the decoder from there. Keep both files in the source tree. The portable ZIP contains the executable and a copy of `LibWebP-LICENSE.txt`.
+[The decoder](../../src/sprites/webp.rs) embeds both files at compile time. When it needs WebP, it extracts the pair into a temporary directory and loads the decoder from there. Keep both files in the source tree. Packaging embeds the [license notice](LibWebP-LICENSE.txt) in the release executables.
 
 | File | SHA-256 |
 | --- | --- |

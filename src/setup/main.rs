@@ -7,7 +7,7 @@ mod payload;
 mod stage;
 mod ui;
 
-use payload::{Files, Pin};
+use payload::{Pin, VerifiedExe};
 use std::{
     env,
     io::{self, Write},
@@ -42,18 +42,18 @@ fn receive(
     pin: Pin,
     received: Arc<AtomicUsize>,
     fetch: impl FnOnce(usize, &mut Transfer) -> Outcome<()>,
-) -> Outcome<Files> {
+) -> Outcome<VerifiedExe> {
     let mut transfer = Transfer {
         data: Vec::with_capacity(pin.bytes),
         received,
     };
-    fetch(pin.bytes, &mut transfer).map_err(|_| "Setup could not download the release from github.com/knife8435/sidestep. Check your connection and make sure the matching release ZIP is available. Nothing was installed.")?;
-    pin.verify(&transfer.data)
+    fetch(pin.bytes, &mut transfer).map_err(|_| "Setup could not download Sidestep from github.com/knife8435/sidestep. Check your connection and make sure the matching portable EXE is available. Nothing was installed.")?;
+    pin.verify(transfer.data)
 }
 
-fn fetch(pin: Pin, received: Arc<AtomicUsize>) -> Outcome<Files> {
+fn fetch(pin: Pin, received: Arc<AtomicUsize>) -> Outcome<VerifiedExe> {
     receive(pin, received, |size, dest| {
-        download::fetch_release_zip(download::INSTALLED, size, dest)
+        download::fetch_release_exe(download::INSTALLED, size, dest)
     })
 }
 
@@ -73,10 +73,10 @@ fn interactive() -> Outcome<()> {
     if !ui::progress(&transfer, &received, size)? {
         return Ok(());
     }
-    let files = transfer
+    let exe = transfer
         .join()
         .map_err(|_| "The download was interrupted. Please try again.")??;
-    let stage = stage::Stage::prepare(files)?;
+    let stage = stage::Stage::prepare(exe)?;
     match stage.install(desktop && stage::desktop_available())? {
         0 => ui::success(false),
         3010 => ui::success(true),
@@ -124,7 +124,7 @@ mod tests {
             let (pin, mut data) = payload::fixture();
             let size = pin.bytes;
             let socket = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/release.zip", socket.local_addr().unwrap());
+            let url = format!("http://{}/release.exe", socket.local_addr().unwrap());
             let server = thread::spawn(move || {
                 socket.set_nonblocking(true).unwrap();
                 let deadline = Instant::now() + Duration::from_secs(8);
@@ -171,7 +171,7 @@ mod tests {
             });
             server.join().unwrap();
             if mode == "valid" {
-                assert_eq!(result.unwrap().len(), 2);
+                assert_eq!(result.unwrap().bytes(), download::exe_fixture());
                 assert_eq!(received.load(Ordering::Relaxed), size);
             } else {
                 assert!(result.is_err(), "{mode}");

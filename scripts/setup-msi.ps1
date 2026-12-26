@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 # Author the small per-user MSI bundled into Sidestep's web installer.
-# Files must be the reviewed release ZIP extracted without Sidestep.portable.
-# The bootstrapper places this database directly beside the extracted EXE.
+# Stage the release EXE as Sidestep.exe alongside the installed-mode marker.
+# Setup reconstructs these two files beside the embedded MSI after verification.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Files,
@@ -13,44 +13,32 @@ $Files = [IO.Path]::TrimEndingDirectorySeparator((Resolve-Path -LiteralPath $Fil
 $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 if ([IO.Path]::GetExtension($OutputPath) -ine '.msi') { throw 'OutputPath must end in .msi.' }
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $Files 'Sidestep.exe'
-$metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+$payload = [ordered]@{ Sidestep = 'Sidestep.exe'; InstalledMarker = 'Sidestep.installed' }
+$entries = @{}
+foreach ($item in (Get-ChildItem -LiteralPath $Files -Force)) {
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.Name -cnotin $payload.Values -or $item.Length -le 0 -or $item.Length -gt 64MB) {
+        throw "Unexpected or invalid installation file $($item.Name)."
+    }
+    $entries.Add($item.Name,$item)
+}
+foreach ($name in $payload.Values) {
+    if (!$entries.ContainsKey($name)) { throw "Missing installation file $name." }
+}
+$marker = $entries[$payload.InstalledMarker]
+if (![Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($marker.FullName)).Equals('Sidestep installed')) {
+    throw 'Sidestep.installed must match the marker written by Setup.'
+}
+$exe = $entries[$payload.Sidestep]
+$metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe.FullName)
 $exeVersion = [version]$metadata.FileVersion
 $version = $exeVersion.ToString(3)
-if ($metadata.OriginalFilename -cne 'Sidestep.exe' -or $version -cne $metadata.ProductVersion -or
+if ($metadata.OriginalFilename -cne 'Sidestep-Portable-win-x64.exe' -or $version -cne $metadata.ProductVersion -or
     $exeVersion.Major -gt 255 -or $exeVersion.Minor -gt 255 -or $exeVersion.Build -gt 65535) {
-    throw 'Expected Sidestep.exe with a valid three-part Windows Installer version.'
+    throw 'Expected the portable release renamed to Sidestep.exe with a valid Windows Installer version.'
 }
 $upgradeCode = '{881BD938-EEF5-4335-9EF9-F9C2526641CB}'
 $productCode = [guid]::NewGuid().ToString('B').ToUpperInvariant()
-
-# Constrain the installed tree to the release payload, never a portable profile.
-# The Rust toolchain may omit its standard library HTML notice.
-$required = @(
-    'Sidestep.exe','LICENSE','LibWebP-LICENSE.txt','THIRD-PARTY-NOTICES.txt','README.md','CHANGELOG.md',
-    'docs\USAGE.md','docs\PETS.md','docs\BUILDING.md','docs\RELEASING.md',
-    'docs\images\pet.png','docs\images\agents.png','assets\branding\logo.png','assets\branding\social-preview.png',
-    'adapters\README.md','adapters\notify.cjs','adapters\notify.sh','adapters\mcp.cjs','adapters\tests.cjs',
-    'adapters\codex\hooks.json','adapters\claude\settings.json'
-)
-$allowed = $required + 'Rust-stdlib-notices.html'
-$directories = @{
-    ''='App'; 'assets'='Assets'; 'assets\branding'='Branding'; 'docs'='Docs'; 'docs\images'='Images'
-    'adapters'='Adapters'; 'adapters\claude'='Claude'; 'adapters\codex'='Codex'
-}
-$entries = [ordered]@{}
-foreach ($item in (Get-ChildItem -LiteralPath $Files -Force -Recurse | Sort-Object FullName)) {
-    $relative = [IO.Path]::GetRelativePath($Files, $item.FullName)
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link $relative." }
-    if ($item.PSIsContainer) {
-        if (!$directories.ContainsKey($relative)) { throw "Unexpected directory $relative." }
-    } elseif ($relative -cin $allowed -and $item.Length -gt 0 -and $item.Length -le 64MB) {
-        $entries.Add($relative,$item)
-    } else { throw "Unexpected or invalid release file $relative." }
-}
-foreach ($name in $required) {
-    if (!$entries.Contains($name)) { throw "Missing release file $name." }
-}
 
 # PowerShell 7 needs explicit dispatch for some Windows Installer COM members.
 function Invoke-SidestepMsi($Object, [string]$Name, [object[]]$Arguments = @(), $Mode = 'InvokeMethod') {
@@ -112,7 +100,7 @@ function New-SidestepDatabase {
     } finally { Close-SidestepMsi $info }
 
     # Each build has its own product code. Only this Rust upgrade family can be
-    # replaced. A cached MSI remains sufficient for removal without the ZIP.
+    # replaced. The cached MSI can remove Sidestep offline.
     Add-SidestepTable Property 'Property:s72 Value:l0' @"
 ProductName^Sidestep
 ProductCode^$productCode
@@ -136,19 +124,12 @@ Installed OR NOT NEWER^A newer version of Sidestep is already installed.
 Installed OR NOT ALLUSERS^Sidestep installs for the current Windows user only.
 '@
     # The source portion after each colon is "." up to INSTALLFOLDER. This
-    # keeps Sidestep.exe beside the MSI and preserves the ZIP's subdirectories.
+    # keeps Sidestep.exe and Sidestep.installed beside the MSI.
     Add-SidestepTable Directory 'Directory:s72 Directory_Parent:S72 DefaultDir:l255' @'
 TARGETDIR^^SourceDir
 LocalAppDataFolder^TARGETDIR^.
 ProgramsDir^LocalAppDataFolder^Programs:.
 INSTALLFOLDER^ProgramsDir^SIDEST~1|Sidestep-Rust:.
-Adapters^INSTALLFOLDER^adapters
-Codex^Adapters^codex
-Claude^Adapters^claude
-Docs^INSTALLFOLDER^docs
-Images^Docs^images
-Assets^INSTALLFOLDER^assets
-Branding^Assets^branding
 ProgramMenuFolder^TARGETDIR^.
 SidestepMenu^ProgramMenuFolder^Sidestep
 DesktopFolder^TARGETDIR^.
@@ -167,43 +148,23 @@ Desktop^DesktopFolder^Sidestep^DeskLink^[#Sidestep]^^Sidestep desktop pet^^^^1^I
 '@
     # Empty directories only. File removal is limited to MSI-owned payloads.
     Add-SidestepTable RemoveFile 'FileKey:s72 Component_:s72 FileName:L255 DirProperty:s72 InstallMode:i2' @'
-Branding^Branding^^Branding^2
-Assets^Branding^^Assets^2
-Images^Images^^Images^2
-Docs^Docs^^Docs^2
-Codex^Codex^^Codex^2
-Claude^Claude^^Claude^2
-Adapters^Adapters^^Adapters^2
 App^App^^INSTALLFOLDER^2
 StartMenu^StartLink^^SidestepMenu^2
 '@
     Add-SidestepIcon
 
-    $fileRows = @()
-    $hashRows = @()
-    foreach ($relative in $entries.Keys) {
-        $file = $entries[$relative]
-        $component = $directories[[IO.Path]::GetDirectoryName($relative)]
-        $id = $component + '_' + $file.Name.Replace('-','_')
-        $index = $payload.Count + 1
-        $name = $file.Name
-        if ($name -notmatch '^[A-Za-z0-9_-]{1,8}(\.[A-Za-z0-9]{1,3})?$') { $name = "FILE$index.BIN|$name" }
-        $fileVersion = ''
-        if ($relative -eq 'Sidestep.exe') {
-            $id = 'Sidestep'
-            $fileVersion = $exeVersion.ToString()
-        } else {
-            $hash = Invoke-SidestepMsi $installer FileHash @([string]$file.FullName,0)
-            try {
-                $parts = foreach ($i in 1..4) { Invoke-SidestepMsi $hash IntegerData @([int]$i) GetProperty }
-                $hashRows += "$id^0^" + ($parts -join '^')
-            } finally { Close-SidestepMsi $hash }
-        }
-        $payload.Add($id,$relative)
-        $fileRows += "$id^$component^$name^$($file.Length)^$fileVersion^^512^$index"
-    }
+    # The App component always installs and removes the two files together.
+    $fileRows = @(
+        "Sidestep^App^Sidestep.exe^$($exe.Length)^$exeVersion^^512^1"
+        "InstalledMarker^App^SIDESTEP.INS|Sidestep.installed^$($marker.Length)^^^512^2"
+    )
+    $hash = Invoke-SidestepMsi $installer FileHash @([string]$marker.FullName,0)
+    try {
+        $parts = foreach ($i in 1..4) { Invoke-SidestepMsi $hash IntegerData @([int]$i) GetProperty }
+        $hashRow = 'InstalledMarker^0^' + ($parts -join '^')
+    } finally { Close-SidestepMsi $hash }
     Add-SidestepTable File 'File:s72 Component_:s72 FileName:l255 FileSize:i4 Version:S72 Language:S20 Attributes:I2 Sequence:i4' $fileRows
-    Add-SidestepTable MsiFileHash 'File_:s72 Options:i2 HashPart1:i4 HashPart2:i4 HashPart3:i4 HashPart4:i4' $hashRows
+    Add-SidestepTable MsiFileHash 'File_:s72 Options:i2 HashPart1:i4 HashPart2:i4 HashPart3:i4 HashPart4:i4' $hashRow
     Add-SidestepTable Media 'DiskId:i2 LastSequence:i4 DiskPrompt:L64 Cabinet:S255 VolumeLabel:S32 Source:S72' "1^$($payload.Count)^^^^"
 
     # Type 18 runs the installed EXE, 1024 defers it to the user's transaction
@@ -233,17 +194,10 @@ RemoveStartupLink^1106^Sidestep^--remove-startup
 
 $components = @(
     'App^{87F1FD83-3944-4CED-B679-0C47DFEA910E}^INSTALLFOLDER^260^^RegApp'
-    'Adapters^{9F1D9F0A-1F7B-4D9F-829E-BC1E43D0905C}^Adapters^260^^RegAdapters'
-    'Codex^{2D35EED5-6B1D-4C8A-B547-B902FE458E15}^Codex^260^^RegCodex'
-    'Claude^{53429551-77FD-4A5D-8FB5-522E8321F3A2}^Claude^260^^RegClaude'
-    'Docs^{B9DF2530-6CC2-4DED-B861-9A58C3D7A3F8}^Docs^260^^RegDocs'
-    'Images^{8352671B-0C79-448F-AB1C-C01DBC605166}^Images^260^^RegImages'
-    'Branding^{6A78C4F5-1819-4A5A-9892-21C2D50A3A7B}^Branding^260^^RegBranding'
     'StartLink^{76B5F707-0AEF-4349-A5D2-D9D1284BDA5C}^SidestepMenu^260^^RegStartLink'
     'DeskLink^{A57DDAA8-6C8F-471E-B924-BBFF700A2FAC}^DesktopFolder^260^DESKTOPSHORTCUT = "1"^RegDeskLink'
 )
 $componentNames = foreach ($component in $components) { $component.Split('^')[0] }
-$payload = [ordered]@{}
 $parent = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutputPath)).FullName
 $name = 'msi-' + [guid]::NewGuid().ToString('N')
 $stage = [IO.Directory]::CreateDirectory((Join-Path $parent $name)).FullName

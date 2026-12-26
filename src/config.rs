@@ -13,9 +13,11 @@ use std::{
 const LIMIT: usize = 512 * 1024;
 pub const PORT: u16 = 47321;
 pub fn data_root(exe_dir: &Path) -> Result<PathBuf, String> {
-    // The single-file download stays portable even if a browser renames it.
-    // The regular binary still supports both installed and marker-based use.
-    if cfg!(feature = "standalone") || exe_dir.join("Sidestep.portable").is_file() {
+    // Setup installs the same bytes as the portable download. Its marker
+    // takes priority, even if a portable marker survived a manual upgrade.
+    if !exe_dir.join("Sidestep.installed").is_file()
+        && (cfg!(feature = "standalone") || exe_dir.join("Sidestep.portable").is_file())
+    {
         Ok(exe_dir.join("data"))
     } else {
         env::var_os("LOCALAPPDATA")
@@ -333,6 +335,22 @@ mod tests {
         fs::write(dir.join("Sidestep.portable"), "").unwrap();
         assert_eq!(data_root(&dir).unwrap(), local);
         assert!(!local.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setup_marker_selects_appdata_for_the_same_executable() {
+        let dir = crate::test_directory("installed");
+        let installed = dir.join("Sidestep.installed");
+        fs::write(&installed, b"Sidestep installed").unwrap();
+        let expected = env::var_os("LOCALAPPDATA")
+            .filter(|d| !d.is_empty())
+            .map(|base| PathBuf::from(base).join("Sidestep-Rust"));
+        assert_eq!(data_root(&dir).ok(), expected);
+        fs::write(dir.join("Sidestep.portable"), "").unwrap();
+        assert_eq!(data_root(&dir).ok(), expected);
+        fs::remove_file(installed).unwrap();
+        assert_eq!(data_root(&dir).unwrap(), dir.join("data"));
         fs::remove_dir_all(dir).unwrap();
     }
 

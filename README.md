@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe"><strong>Portable EXE</strong></a> ·
   <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe"><strong>Online Setup</strong></a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe"><strong>Portable EXE</strong></a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/PETS.md">Make a pet</a> ·
   <a href="docs/BUILDING.md">Build from source</a>
@@ -27,13 +27,14 @@ Sidestep runs offline without an AI account or API key. Connect a coding tool if
 
 ## Get started on Windows x64
 
+Choose **one** download. Both include Pip, the image decoder and built-in agent connections.
+
 | Download | How to use it |
 | --- | --- |
-| [Portable EXE](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe) | Put the single file in a writable folder and run it. Pets and settings stay in `data\` beside it. |
-| [Online Setup](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe) | Setup downloads and verifies the matching files from GitHub. Open **Sidestep** from Start or the optional desktop shortcut. |
-| [Portable ZIP](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.zip) | Get the app, guides and adapters together. Extract everything, keep `Sidestep.portable` beside `Sidestep.exe` and run the EXE. |
+| [Online Setup](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe) | **Recommended.** Setup downloads and verifies the app directly from the matching GitHub release. Open **Sidestep** from Start or the optional desktop shortcut. Pets and settings live in your Windows profile. |
+| [Portable EXE](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe) | Put the single file in a writable folder and run it, even offline. Pets and settings stay in `data\` beside it. |
 
-The Windows downloads are unsigned. [Check your file’s SHA-256](docs/USAGE.md) against the [release checksums](https://github.com/knife8435/sidestep/releases/latest/download/SHA256SUMS.txt) before opening it.
+The downloads are unsigned. You can [verify the size and SHA-256 of either EXE](docs/USAGE.md#first-launch) against GitHub’s release information before opening it.
 
 Hold **Shift** or **Alt** and drag Pip to set a new home. Click the tray icon to open settings.
 
@@ -46,7 +47,13 @@ Want Pip to greet you when you sign in? Turn on **Run at startup** at the bottom
 - **Appearance** · Follow Windows or choose a light or dark theme. Buttons use your Windows Link Select pointer.
 - **Reactions** · Try a preview in **Agents**, connect Codex, Claude Code or Antigravity, or send your own [local events](adapters/README.md).
 
-The local API starts off. Sidestep checks GitHub for updates at startup at most once a day. Turn off **Check on startup** in the tray’s **Updates** menu to skip these requests. You decide when to [download and install updates](docs/USAGE.md#settings-and-updates).
+The local API starts off. The [optional adapter scripts](adapters/) and [user guide](docs/USAGE.md) are available here in the repository.
+
+## Updates
+
+Sidestep checks GitHub for updates at launch at most once a day. To skip these requests, turn off **Check on startup** in the tray’s **Updates** menu.
+
+When a new version is available, you can download the verified portable EXE from the tray. Sidestep never runs it automatically. If you installed Sidestep with Setup, run the latest Setup to upgrade. See [how to update and keep your settings](docs/USAGE.md#settings-and-updates).
 
 ## Build and contribute
 
@@ -60,4 +67,4 @@ cargo run --locked --release -- --settings
 
 ## License
 
-The original code and Pip artwork are available under the [MIT License](LICENSE). [WebP](https://github.com/knife8435/sidestep/tree/main/third_party/libwebp) and Rust dependencies retain their own licenses. The download includes third-party notices. Imported pets belong to their respective creators.
+The original code and Pip artwork are available under the [MIT License](LICENSE). [WebP](third_party/libwebp/) and Rust dependencies retain their own licenses. Both EXEs include third-party notices. Imported pets belong to their respective creators.

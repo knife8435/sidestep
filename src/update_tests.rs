@@ -26,10 +26,10 @@ fn github_response() -> Value {
     json!({
         "tag_name":format!("v{version}"), "draft":false, "prerelease":false,
         "assets":[
-            {"name":"SHA256SUMS.txt"},
+            {"name":"Sidestep-Setup-win-x64.exe"},
             {
-                "name":"Sidestep-Portable-win-x64.zip",
-                "browser_download_url":format!("https://github.com/knife8435/sidestep/releases/download/v{version}/Sidestep-Portable-win-x64.zip"),
+                "name":"Sidestep-Portable-win-x64.exe",
+                "browser_download_url":format!("https://github.com/knife8435/sidestep/releases/download/v{version}/Sidestep-Portable-win-x64.exe"),
                 "state":"uploaded", "size":1250000, "digest":format!("sha256:{}", "f".repeat(64))
             }
         ]
@@ -44,7 +44,8 @@ fn github_stable_release() {
     let release = parse(&data).unwrap().unwrap();
     assert_eq!(release.number, next_version());
     assert_eq!(release.asset.host, "github.com");
-    assert_eq!(release.github_size, Some(1250000));
+    assert!(release.github);
+    assert_eq!(release.size, 1250000);
     assert_eq!(release.digest, "f".repeat(64));
     let custom = Endpoint::parse("https://example.com/releases/latest").unwrap();
     assert_eq!(Release::from_value(&custom, &data).unwrap_err(), INVALID);
@@ -75,14 +76,15 @@ fn github_stable_release() {
         invalid[field] = value;
         assert_eq!(parse(&invalid).unwrap_err(), INVALID);
     }
-    let wrong_repo = github_zip(&next_version()).replace("knife8435", "other");
+    let wrong_repo = github_exe(&next_version()).replace("knife8435", "other");
     for (field, value) in [
         ("state", json!("starter")),
-        ("name", json!("another.zip")),
+        ("name", json!("Sidestep-Portable-win-x64.zip")),
+        ("name", json!("Sidestep-Setup-win-x64.exe")),
         ("browser_download_url", json!(wrong_repo)),
-        ("browser_download_url", json!(github_zip(INSTALLED))),
+        ("browser_download_url", json!(github_exe(INSTALLED))),
         ("size", json!(0)),
-        ("size", json!(ZIP_LIMIT + 1)),
+        ("size", json!(EXE_LIMIT + 1)),
         ("size", json!(-5)),
         ("digest", Value::Null),
         ("digest", json!("sha256:0123")),
@@ -102,12 +104,9 @@ fn github_cached_offer_checks_name_digest_and_size() {
     let folder = root.join("updates").join(next_version());
     fs::create_dir_all(&folder).unwrap();
     let path = folder.join(FILENAME);
-    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
-    zip.start_file("README.txt", zip::write::SimpleFileOptions::default())
-        .unwrap();
-    zip.write_all(b"Fixture").unwrap();
-    drop(zip.finish().unwrap());
-    let payload = fs::read(&path).unwrap();
+    let mut payload = crate::download::exe_fixture();
+    payload.resize(65537, 0);
+    fs::write(&path, &payload).unwrap();
     let mut data = github_response();
     data["assets"][1]["digest"] = json!(format!("sha256:{:x}", Sha256::digest(&payload)));
     data["assets"][1]["size"] = json!(payload.len());
@@ -117,10 +116,14 @@ fn github_cached_offer_checks_name_digest_and_size() {
     assert!(Release::restore(&source, root, "another").is_none());
     let mut restored = Release::restore(&source, root, "check-id").unwrap();
     assert_eq!(restored.verified_copy(root).unwrap().as_ref(), Some(&path));
-    restored.github_size = Some(payload.len() + 1);
+    restored.size = payload.len() + 1;
     assert_eq!(restored.verified_copy(root).unwrap_err(), NO_MATCH);
-    restored.github_size = Some(payload.len());
+    restored.size = payload.len();
     restored.digest = "0".repeat(64);
+    assert_eq!(restored.verified_copy(root).unwrap_err(), NO_MATCH);
+    payload[68] = 0x4c;
+    fs::write(&path, &payload).unwrap();
+    restored.digest = format!("{:x}", Sha256::digest(&payload));
     assert_eq!(restored.verified_copy(root).unwrap_err(), NO_MATCH);
     let cache = root.join("updates/offer.json");
     let altered = fs::read_to_string(&cache)
@@ -152,7 +155,7 @@ fn endpoints_and_versions() {
     let newer = next_version();
     let manifest = serde_json::json!({
         "version":newer, "assets":{"rust":{
-            "url":"https://updates.example.com/app.zip", "sha256":"a".repeat(64)
+            "url":"https://updates.example.com/app.exe", "sha256":"a".repeat(64), "size":1250000
         }}
     })
     .to_string();
@@ -169,6 +172,10 @@ fn endpoints_and_versions() {
         manifest.replace(&newer, "1.2.3.4"),
         manifest.replace("rust", "csharp"),
         manifest.replace("sha256", "sha1"),
+        manifest.replace("app.exe", "app.zip"),
+        manifest.replace("size", "missing"),
+        manifest.replace("1250000", "0"),
+        manifest.replace("1250000", "100000000"),
         manifest.replace("updates.example", "download.example"),
         manifest.replace("https://updates.example.com", "http://127.0.0.1"),
         manifest.replace(&"a".repeat(64), &"X".repeat(64)),
@@ -227,19 +234,19 @@ fn mock_release() {
     assert!(u.busy());
     wait(&mut u, &available);
     assert_eq!(u.title(), format!("Update to {newer}"));
-    assert_eq!(u.action(), Some("Download portable ZIP"));
+    assert_eq!(u.action(), Some("Download portable EXE"));
     let mut u = Updater::new(&url, root, null_mut(), 0);
     assert!(u.startup(true, checked_at).is_none());
     wait(&mut u, &available);
-    assert_eq!(u.action(), Some("Download portable ZIP"));
+    assert_eq!(u.action(), Some("Download portable EXE"));
     u.download_or_show();
     assert!(u.busy());
-    wait(&mut u, "ZIP verified. Install manually.");
-    assert_eq!(u.action(), Some("Show downloaded ZIP"));
+    wait(&mut u, "EXE verified. Install manually.");
+    assert_eq!(u.action(), Some("Show downloaded EXE"));
     let mut u = Updater::new(&url, root, null_mut(), 0);
     assert!(u.startup(true, checked_at).is_none());
-    wait(&mut u, "ZIP verified. Install manually.");
-    assert_eq!(u.action(), Some("Show downloaded ZIP"));
+    wait(&mut u, "EXE verified. Install manually.");
+    assert_eq!(u.action(), Some("Show downloaded EXE"));
     for (source, previous) in [
         (format!("{origin}/other.json"), checked_at),
         (url.clone(), checked_at - 5),
@@ -252,6 +259,9 @@ fn mock_release() {
     let path = root.join("updates").join(&newer).join(FILENAME);
     assert!(path.is_file());
     fs::write(&path, "tampered").unwrap();
+    u.download_or_show();
+    wait(&mut u, NO_MATCH);
+    assert_eq!(u.action(), Some("Download portable EXE"));
     assert!(u.check().is_some());
     wait(&mut u, &available);
     u.download_or_show();
@@ -292,6 +302,6 @@ fn mock_release() {
     assert!(!u.busy());
     assert!(u.check().is_some());
     wait(&mut u, &available);
-    assert_eq!(u.action(), Some("Download portable ZIP"));
+    assert_eq!(u.action(), Some("Download portable EXE"));
     println!("Local mock release passed.");
 }

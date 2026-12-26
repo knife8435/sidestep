@@ -58,7 +58,7 @@ fn main() {
             &script,
             "Sidestep",
             "Sidestep-Portable-win-x64.exe",
-            "Sidestep Portable",
+            "Sidestep",
         );
     } else {
         resource(&out, &script, "Sidestep", "Sidestep.exe", "Sidestep");

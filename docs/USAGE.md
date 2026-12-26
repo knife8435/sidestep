@@ -2,29 +2,32 @@
 
 ## First launch
 
-Choose one Windows x64 download and **`SHA256SUMS.txt`** from the same [GitHub release](https://github.com/knife8435/sidestep/releases).
+Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8435/sidestep/releases). Setup downloads the app for you.
 
 | File | Best for |
 | --- | --- |
 | `Sidestep-Portable-win-x64.exe` | Running from a single file, including offline |
 | `Sidestep-Setup-win-x64.exe` | Installing for your Windows account with a Start menu entry |
-| `Sidestep-Portable-win-x64.zip` | Keeping the app, guides and adapters together |
 
-The downloads are unsigned. Before opening a file, run this in PowerShell in your download folder. Change `$file` to the exact name of your download. The check looks up the matching line in the checksum file.
+The downloads are unsigned. To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
+$tag = 'v1.0.0'
 $file = 'Sidestep-Portable-win-x64.exe'
-$pattern = '^([0-9a-f]{64})\s+' + [regex]::Escape($file) + '$'
-$lines = @(Get-Content -LiteralPath .\SHA256SUMS.txt | Where-Object { $_ -match $pattern })
-if ($lines.Count -ne 1) { throw 'Expected one matching checksum' }
-$expected = ($lines[0] -split '\s+')[0]
-if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-"Verified $file"
+$url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
+$release = Invoke-RestMethod -Uri $url -ErrorAction Stop
+$match = @($release.assets | Where-Object { $_.name -ceq $file -and $_.state -eq 'uploaded' })
+if ($release.tag_name -cne $tag -or $match.Count -ne 1) { throw 'Release asset missing or ambiguous' }
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash
+if ($match[0].size -ne (Get-Item -LiteralPath $file -ErrorAction Stop).Length -or
+    $match[0].digest -ne "sha256:$hash") { throw 'Size or SHA-256 verification failed' }
+"Verified $file against $tag"
 ```
 
 - **Portable EXE** · Put the file in its own writable folder and double-click it. You can take the EXE and its `data\` folder with you.
-- **Online Setup** · Run Setup and choose whether to add a desktop shortcut. Setup needs internet access to fetch the matching ZIP from GitHub. It checks the file size and SHA-256 before installing to `%LOCALAPPDATA%\Programs\Sidestep-Rust`. Open **Sidestep** from Start. The app can run offline after installation.
-- **Portable ZIP** · Extract everything to a writable folder and run **Sidestep.exe**. Keep `Sidestep.portable` beside it so your preferences and pets stay in the same folder.
+- **Online Setup** · Run Setup and choose whether to add a desktop shortcut. Setup fetches the portable EXE from the same GitHub release and verifies its size and SHA-256 before installing it as `%LOCALAPPDATA%\Programs\Sidestep-Rust\Sidestep.exe`. Keep the `Sidestep.installed` file beside it so Sidestep uses your Windows profile. Open **Sidestep** from Start. The app can run offline after installation.
+
+Both versions include Pip, the image decoder and built-in agent connections. The [guides](../README.md) and [optional adapter scripts](../adapters/README.md) live in the source repository.
 
 Pip starts near the bottom right. Left-click the tray icon to open settings, or right-click it for quick controls. If the icon is hidden, expand the taskbar’s tray overflow. Launching another copy opens settings for the running copy. Quit first to switch between portable and installed versions.
 
@@ -108,16 +111,14 @@ Changes save automatically. Quit the app before manually changing `preferences.j
 | Mode | Where to find preferences, pets and updates |
 | --- | --- |
 | Single portable EXE | `data\` beside the EXE, no marker needed |
-| Portable ZIP with `Sidestep.portable` beside `Sidestep.exe` | `data\` in the extracted folder |
-| Setup or standard build without the marker | `%LOCALAPPDATA%\Sidestep-Rust\` |
+| Installed app with `Sidestep.installed` | `%LOCALAPPDATA%\Sidestep-Rust\` |
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **Tray → Updates → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-When a newer version appears, the app can download and verify the **portable ZIP**. It never runs the download. Quit Sidestep and back up the profile listed above before updating.
+When a newer version appears, either copy can download the **portable EXE** on request. Sidestep checks the size and SHA-256 against the GitHub release and never runs the file. Back up your profile before replacing the app.
 
-- **Portable EXE** · Download and verify the new single EXE from Releases. Replace the old EXE in place and keep `data\`.
-- **Installed app** · Download and verify the new Setup from Releases, then run it. Keep the portable ZIP and marker out of the installation folder.
-- **Portable ZIP** · Choose **Update to … → Download portable ZIP**, then **Show downloaded ZIP** before quitting. Extract the verified files into the same folder, keeping `data\`.
+- **Portable EXE** · Choose **Tray → Update to … → Download portable EXE**, then **Show downloaded EXE**. Quit Sidestep and copy the verified EXE over the original, keeping its filename and the existing `data\` folder.
+- **Installed app** · Get the new **Online Setup** from [Releases](https://github.com/knife8435/sidestep/releases/latest). [Verify it](#first-launch), quit Sidestep and run Setup so Windows can update the installed version and shortcuts.
 
 ## Move or remove Sidestep
 

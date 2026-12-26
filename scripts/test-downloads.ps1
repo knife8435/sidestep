@@ -5,14 +5,16 @@ param([Parameter(Mandatory)][string]$Artifacts)
 $ErrorActionPreference = 'Stop'
 $dir = (Resolve-Path -LiteralPath $Artifacts).ProviderPath
 $setup = Join-Path $dir 'Sidestep-Setup-win-x64.exe'
-$zip = Join-Path $dir 'Sidestep-Portable-win-x64.zip'
-$names = 'Sidestep-Portable-win-x64.exe','Sidestep-Setup-win-x64.exe','Sidestep-Portable-win-x64.zip'
-$lines = @(Get-Content -LiteralPath (Join-Path $dir 'SHA256SUMS.txt'))
-if ($lines.Count -ne $names.Count) { throw 'Unexpected SHA256SUMS.txt length.' }
-foreach ($name in $names) {
-    $digest = (Get-FileHash -LiteralPath (Join-Path $dir $name) -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($lines -cnotcontains "$digest  $name") { throw "Missing or incorrect checksum for $name." }
+$portable = Join-Path $dir 'Sidestep-Portable-win-x64.exe'
+$versions = foreach ($path in $setup,$portable) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+    if ($info.OriginalFilename -cne [IO.Path]::GetFileName($path) -or
+        $info.ProductName -cne 'Sidestep' -or !$info.ProductVersion) {
+        throw "Unexpected Windows release metadata for $path."
+    }
+    $info.ProductVersion
 }
+if ($versions[0] -cne $versions[1]) { throw 'Mismatched Setup and portable EXE versions.' }
 
 function Test-SidestepPackage([string]$Path, [int]$Expected) {
     $start = [Diagnostics.ProcessStartInfo]::new($setup)
@@ -33,17 +35,19 @@ function Test-SidestepPackage([string]$Path, [int]$Expected) {
     } finally { $process.Dispose() }
 }
 
-Test-SidestepPackage $zip 0
-$probe = Join-Path ([IO.Path]::GetTempPath()) ("Sidestep test " + [guid]::NewGuid().ToString('N') + '.zip')
-$bytes = [IO.File]::ReadAllBytes($zip)
+Test-SidestepPackage $portable 0
+$probe = Join-Path ([IO.Path]::GetTempPath()) ("Sidestep test " + [guid]::NewGuid().ToString('N') + '.bin')
+$bytes = [IO.File]::ReadAllBytes($portable)
 $offset = [int]($bytes.Length / 2)
 $bytes[$offset] = $bytes[$offset] -bxor 1
 $stream = [IO.File]::Open($probe, [IO.FileMode]::CreateNew)
 try {
     try { $stream.Write($bytes,0,$bytes.Length) } finally { $stream.Dispose() }
     Test-SidestepPackage $probe 1
+    [IO.File]::WriteAllBytes($probe, [byte[]](0x50,0x4b,3,4))
+    Test-SidestepPackage $probe 1
     [IO.File]::WriteAllBytes($probe, [byte[]](1,2,3))
     Test-SidestepPackage $probe 1
 } finally { [IO.File]::Delete($probe) }
 Test-SidestepPackage $probe 1
-Write-Output 'Verified all three SHA-256 entries. Setup accepted the release ZIP and rejected changed, truncated and missing files.'
+Write-Output 'Setup accepted the exact portable EXE and rejected changed, invalid, truncated and missing files.'

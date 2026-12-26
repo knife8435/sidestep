@@ -74,8 +74,40 @@ try {
         if ($item.KeyPath -ne "Reg$($item.Component)") { throw 'Missing HKCU key path.' }
         $paths[$item.Component] = $item.Directory_
     }
-    $fileTable = @(Read-SidestepTable File File,Component_,FileName,FileSize,Attributes,Version)
-    if ($fileTable.Count -ne $entries.Count) { throw 'Unexpected file count.' }
+    $fileTable = @(Read-SidestepTable File File,Component_,FileName,FileSize,Attributes,Version,Sequence)
+    $binaryRow = $fileTable | Where-Object File -eq 'Sidestep'
+    $markerRow = $fileTable | Where-Object File -eq 'InstalledMarker'
+    if ($fileTable.Count -ne 2 -or $paths.App -cne 'INSTALLFOLDER' -or
+        $binaryRow.Component_ -cne 'App' -or $binaryRow.Sequence -ne '1' -or
+        $binaryRow.FileName -cne 'Sidestep.exe' -or $binaryRow.Version -ne $exeVersion.ToString() -or
+        $markerRow.Component_ -cne 'App' -or $markerRow.Sequence -ne '2' -or
+        $markerRow.FileName.Split('|')[-1] -cne 'Sidestep.installed' -or $markerRow.Version) {
+        throw 'The App component must contain the release EXE and its installed-mode marker.'
+    }
+    $hashes = @(Read-SidestepTable MsiFileHash File_,Options,HashPart1,HashPart2,HashPart3,HashPart4)
+    if ($hashes.Count -ne 1 -or $hashes[0].File_ -cne 'InstalledMarker' -or $hashes[0].Options -ne '0') {
+        throw 'Missing Windows Installer hash for the installed-mode marker.'
+    }
+    $hash = Invoke-SidestepMsi $installer FileHash @([string](Join-Path $stage 'Sidestep.installed'),0)
+    try {
+        foreach ($i in 1..4) {
+            if ([int]$hashes[0]."HashPart$i" -ne (Invoke-SidestepMsi $hash IntegerData @([int]$i) GetProperty)) {
+                throw 'Windows Installer hash differs from the staged marker.'
+            }
+        }
+    } finally { Close-SidestepMsi $hash }
+    # Remove only the empty install and menu folders. The user's profile,
+    # imported pets and unrelated files must never be wildcard targets.
+    $folders = @(Read-SidestepTable RemoveFile Component_,FileName,DirProperty,InstallMode)
+    if ($folders.Count -ne 2 -or 'INSTALLFOLDER' -notin $folders.DirProperty -or
+        'SidestepMenu' -notin $folders.DirProperty) {
+        throw 'Unexpected directory cleanup scope.'
+    }
+    foreach ($folder in $folders) {
+        if ($folder.FileName -or $folder.InstallMode -ne '2' -or $paths[$folder.Component_] -ne $folder.DirProperty) {
+            throw 'Only empty component folders may be removed on uninstall.'
+        }
+    }
     $cleanup = @(Read-SidestepTable CustomAction Action,Type,Source,Target)
     $schedule = @(Read-SidestepTable InstallExecuteSequence Action,Condition,Sequence)
     $entry = $schedule | Where-Object Action -eq 'RemoveStartupLink'
@@ -129,7 +161,6 @@ try {
                     $src = Join-Path $directory $row.FileName.Split('|')[-1]
                     if ($src -cne (Join-Path $stage $relative) -or $row.Attributes -ne '512' -or
                         [int]$row.FileSize -ne $entries[$relative].Length -or
-                        ($row.File -eq 'Sidestep' -and $row.Version -ne $exeVersion.ToString()) -or
                         (Get-FileHash -LiteralPath $src).Hash -ne (Get-FileHash -LiteralPath $entries[$relative].FullName).Hash) {
                         throw "Wrong source file or metadata for $relative."
                     }
@@ -142,7 +173,20 @@ try {
             if ((Invoke-SidestepMsi $session EvaluateCondition @([string]$upgradeCondition)) -ne 0) {
                 throw 'The downgrade condition accepted an older build.'
             }
+            # Evaluate only the condition. Do not invoke the cleanup action.
+            Invoke-SidestepMsi $session Property @('Installed','1') SetProperty
+            if ((Invoke-SidestepMsi $session EvaluateCondition @([string]$entry.Condition)) -ne 0) {
+                throw 'Maintenance must preserve the startup shortcut.'
+            }
+            Invoke-SidestepMsi $session Property @('REMOVE','ALL') SetProperty
+            if ((Invoke-SidestepMsi $session EvaluateCondition @([string]$entry.Condition)) -ne 1) {
+                throw 'Explicit uninstall must clean up the startup shortcut.'
+            }
+            Invoke-SidestepMsi $session Property @('UPGRADINGPRODUCTCODE',$productCode) SetProperty
+            if ((Invoke-SidestepMsi $session EvaluateCondition @([string]$entry.Condition)) -ne 0) {
+                throw 'An upgrade must preserve the startup shortcut.'
+            }
         } finally { Close-SidestepMsi $session }
     }
 } finally { Invoke-SidestepMsi $installer UILevel @([int]$uiLevel) SetProperty }
-Write-Output "Verified $($payload.Count) loose MSI sources and targets, Rust upgrade rules, HKCU and both shortcut choices."
+Write-Output "Verified $($payload.Count) MSI sources and targets, upgrade and uninstall rules, HKCU and both shortcut choices."
