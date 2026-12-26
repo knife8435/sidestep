@@ -52,6 +52,148 @@ fn dispatch_worker(app: &mut App, msg: u32) {
 }
 
 #[test]
+fn fullscreen_suspends_both_layers_and_preserves_manual_hide() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    assert!(a.options.auto_hide);
+    a.signal("codex", "working");
+    a.tick().unwrap();
+    assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
+    a.grab(a.position.point());
+    a.next_fullscreen = 0;
+    a.tick_with(|| true).unwrap();
+    assert!(a.visible && a.fullscreen && a.drag.is_none());
+    assert!(!visible(&a.pet) && !visible(a.label.as_ref().unwrap()));
+    assert_eq!(a.interval, 400);
+    a.show();
+    a.tick_with(|| panic!("Probed early")).unwrap();
+    assert!(a.interval > 60, "Settings kept animating behind fullscreen");
+    a.next_fullscreen = 0;
+    a.tick_with(|| false).unwrap();
+    assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
+
+    a.next_fullscreen = 0;
+    a.tick_with(|| true).unwrap();
+    a.action(Action::Toggle);
+    a.tick_with(|| panic!("Probed after manual hide")).unwrap();
+    assert!(!a.visible && !visible(&a.pet));
+    a.action(Action::Toggle);
+    a.tick_with(|| true).unwrap();
+    assert!(a.visible && !visible(&a.pet));
+    a.action(Action::ToggleFullscreen);
+    a.tick_with(|| panic!("Disabled probe")).unwrap();
+    assert!(visible(&a.pet) && !a.options.auto_hide);
+    a.quit();
+    drop(a);
+    let mut b = fixture.app();
+    assert!(!b.options.auto_hide);
+    b.tick_with(|| panic!("Disabled after restart")).unwrap();
+    b.quit();
+}
+
+#[test]
+fn update_requires_confirmation_and_saved_preferences() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let (updater, begin) = Updater::simulated_offer(&fixture.0);
+    app.updates = updater;
+    app.offer_update(
+        |_, _, message| {
+            assert!(message.contains(&crate::update::next_version()));
+            assert!(message.contains("portable EXE"));
+            false
+        },
+        |_, _| panic!("download after cancellation"),
+    );
+    app = app.run_dialogs();
+    assert!(!app.installing && !app.updates.busy());
+    app.offer_update(|_, _, _| true, begin);
+    app = app.run_dialogs();
+    assert!(app.installing && app.updates.busy());
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(fixture.0.join("preferences.json"))
+        .unwrap();
+    app.action(Action::ToggleFullscreen);
+    app.finish_update();
+    assert_eq!(
+        app.updates.status(),
+        "Could not save settings. Update postponed."
+    );
+    assert!(!app.exiting && !app.installing && app.save.due.is_some());
+    drop(lock);
+    app.quit();
+    assert!(!Preferences::load(&fixture.0).auto_hide);
+}
+
+#[test]
+fn tray_recheck_cannot_replace_a_pending_install_result() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.installing = true;
+    app.updates.install_failed("checksum mismatch");
+    app.command(Command::Check, POINT::default());
+    assert_eq!(app.updates.status(), "checksum mismatch");
+    app.finish_update();
+    assert!(!app.installing && !app.exiting);
+    assert_eq!(app.dialogs.len(), 1);
+    app.quit();
+}
+
+#[test]
+fn hotkey_messages_persist_and_summon_without_changing_home() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    assert!(!a.hotkeys.bound(0) && !a.hotkeys.bound(1));
+    a.action(Action::SetHotkey(0, "Ctrl+Alt+H".into()));
+    a.action(Action::SetHotkey(1, "Ctrl+Shift+F8".into()));
+    a.action(Action::SetHotkey(1, "Ctrl+Alt+H".into()));
+    assert!(a.failure.as_deref().unwrap().contains("other action"));
+    assert_eq!(a.options.summon_hotkey, "Ctrl+Shift+F8");
+    a.quit();
+    drop(a);
+    let mut a = fixture.app();
+    let toggle = a.hotkeys.message(0);
+    let summon = a.hotkeys.message(1);
+    let send = |a: &mut App, (w, l)| {
+        unsafe {
+            SendMessageW(a.receiver.0, WM_HOTKEY, w, l);
+        }
+        while let Some(n) = native::notice() {
+            a.dispatch(n).unwrap();
+        }
+    };
+    let home = a.position.point();
+    send(&mut a, toggle);
+    a.tick().unwrap();
+    assert!(!a.visible && !visible(&a.pet));
+    send(&mut a, summon);
+    a.tick().unwrap();
+    assert!(a.visible && visible(&a.pet));
+    assert_eq!(a.position.point().x, home.x);
+    a.draw_pet(a.pause_until + 100, 0.05, Some(home), false)
+        .unwrap();
+    assert_ne!(a.position.point().x, home.x);
+    send(&mut a, summon);
+    a.tick_with(|| true).unwrap();
+    assert!(a.visible && !visible(&a.pet));
+    assert_eq!(a.position.point().x, home.x);
+    a.action(Action::SetHotkey(0, String::new()));
+    send(&mut a, toggle);
+    assert!(a.visible && !a.hotkeys.bound(0));
+    a.quit();
+    let saved = Preferences::load(&fixture.0);
+    assert_eq!(saved.summon_hotkey, "Ctrl+Shift+F8");
+    assert!(saved.toggle_hotkey.is_empty());
+}
+
+#[test]
 fn startup_choice_follows_this_copy_across_restart() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();

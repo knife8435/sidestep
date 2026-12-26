@@ -12,12 +12,14 @@ use std::{
 
 const LIMIT: usize = 512 * 1024;
 pub const PORT: u16 = 47321;
-pub fn data_root(exe_dir: &Path) -> Result<PathBuf, String> {
+pub fn portable(exe_dir: &Path) -> bool {
     // Setup installs the same bytes as the portable download. Its marker
     // takes priority, even if a portable marker survived a manual upgrade.
-    if !exe_dir.join("Sidestep.installed").is_file()
+    !exe_dir.join("Sidestep.installed").is_file()
         && (cfg!(feature = "standalone") || exe_dir.join("Sidestep.portable").is_file())
-    {
+}
+pub fn data_root(exe_dir: &Path) -> Result<PathBuf, String> {
+    if portable(exe_dir) {
         Ok(exe_dir.join("data"))
     } else {
         env::var_os("LOCALAPPDATA")
@@ -134,7 +136,9 @@ pub struct Preferences {
     secondary: Profile,
     two_pets: bool,
     pub show_activity: bool,
-    auto_hide: bool,
+    pub auto_hide: bool,
+    pub toggle_hotkey: String,
+    pub summon_hotkey: String,
     sound: bool,
     naps: bool,
     pub local_api: bool,
@@ -157,6 +161,8 @@ impl Default for Preferences {
             two_pets: false,
             show_activity: true,
             auto_hide: true,
+            toggle_hotkey: String::new(),
+            summon_hotkey: String::new(),
             sound: false,
             naps: true,
             local_api: false,
@@ -225,6 +231,20 @@ impl Preferences {
             Some(1..=65535)
         ) {
             obj.remove("LocalApiPort");
+        }
+        // A malformed shortcut should disable only that binding, never reset
+        // the rest of the profile or prevent a valid second shortcut loading.
+        for key in ["ToggleHotkey", "SummonHotkey"] {
+            if let Some(value) = obj.get_mut(key) {
+                *value = value
+                    .as_str()
+                    .and_then(crate::hotkeys::normalize)
+                    .unwrap_or_default()
+                    .into();
+            }
+        }
+        if !obj.get("AutoHide").is_some_and(Value::is_boolean) {
+            obj.remove("AutoHide");
         }
         let mut options: Self = serde_json::from_value(raw).ok()?;
         options.primary.validate();
@@ -318,6 +338,23 @@ impl Save {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+    #[test]
+    fn desktop_defaults_and_invalid_shortcuts() {
+        let old = Preferences::parse(br#"{"Theme":"Light"}"#).unwrap();
+        assert!(old.auto_hide && old.toggle_hotkey.is_empty() && old.summon_hotkey.is_empty());
+        let p = Preferences::parse(br#"{"AutoHide":false,"ToggleHotkey":42,"SummonHotkey":"alt + ctrl + f11","Theme":"Dark"}"#).unwrap();
+        assert!(!p.auto_hide && p.toggle_hotkey.is_empty());
+        assert_eq!(
+            (p.summon_hotkey.as_str(), p.theme.as_str()),
+            ("Ctrl+Alt+F11", "Dark")
+        );
+        let p = Preferences::parse(
+            br#"{"AutoHide":"oops","ToggleHotkey":"H","Primary":{"DodgeSpeed":180}}"#,
+        )
+        .unwrap();
+        assert!(p.auto_hide && p.toggle_hotkey.is_empty());
+        assert_eq!(p.primary.dodge_speed, 180);
+    }
     #[test]
     fn standalone_uses_local_data_without_marker() {
         let dir = crate::test_directory("portable");

@@ -2,17 +2,21 @@
 
 mod activity;
 mod app;
+mod apply;
 mod config;
 mod dashboard;
 mod dialogs;
 mod download;
 mod feed;
+mod fullscreen;
 mod hooks;
+mod hotkeys;
 mod layer;
 mod menu;
 mod motion;
 mod native;
 mod position;
+mod restart;
 mod sprites;
 mod startup;
 mod update;
@@ -40,6 +44,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK};
 
 fn start() -> Result<(), String> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, pid] = args.as_slice() {
+        if flag == "--restart" {
+            restart::wait_for_exit(pid)?;
+        }
+    }
     // Signals work with the HTTP service off and never start a desktop pet.
     if args.first().is_some_and(|s| s == "--signal") {
         if let [_, agent, state] = args.as_slice() {

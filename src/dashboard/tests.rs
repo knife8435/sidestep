@@ -3,7 +3,7 @@
 
 use super::{
     caption,
-    controls::{Control::*, Number, Ui, SLIDERS},
+    controls::{Control::*, Number, Page, Ui, SLIDERS},
     ink::Painter,
     theme::{is_dark, Palette},
     Action, Dashboard, View,
@@ -37,6 +37,7 @@ fn example(theme: &str) -> View {
         pets: vec![PetEntry::pip()],
         selected: "pip".into(),
         visible: true,
+        auto_hide: true,
         dodge: true,
         space: 56,
         speed: 100,
@@ -140,7 +141,7 @@ fn export(name: &str, painter: &Painter) {
 }
 
 #[test]
-fn render_both_tabs_and_clockwise_refresh_at_four_dpis() {
+fn render_all_tabs_and_clockwise_refresh_at_four_dpis() {
     let book = PetEntry::pip().open(120, true).unwrap();
     let mut painter = Painter::new(null_mut()).unwrap();
     for mode in ["Light", "Dark"] {
@@ -222,13 +223,38 @@ fn render_both_tabs_and_clockwise_refresh_at_four_dpis() {
         }
         ui.hover = None;
         ui.pressed = None;
-        ui.agents = true;
+        ui.page = Page::Agents;
         ui.layout();
         assert!(painter.render(&ui, 1., false));
         export(&format!("{mode}-agents"), &painter);
         ui.drop_over = true;
         assert!(painter.render(&ui, 1., true));
         export(&format!("{mode}-drop"), &painter);
+        ui.drop_over = false;
+        ui.page = Page::Desktop;
+        ui.layout();
+        assert!(painter.render(&ui, 1., false));
+        export(&format!("{mode}-desktop"), &painter);
+        ui.view.hotkeys = ["Ctrl+Alt+Shift+F11".into(), "Ctrl+H".into()];
+        ui.view.hotkey_conflicts = [true, false];
+        ui.recording = Some(1);
+        ui.modifiers = MOD_CONTROL | MOD_ALT;
+        ui.layout();
+        assert!(ui.tip(Some(Shortcut(0))).contains("unavailable"));
+        for percent in [100, 125, 150, 200] {
+            let scale = percent as f32 / 100.;
+            for on in [true, false] {
+                ui.view.auto_hide = on;
+                assert!(painter.render(&ui, scale, false));
+                let i =
+                    (((105. * scale) as i32 * painter.width + (706. * scale) as i32) * 4) as usize;
+                assert_eq!(
+                    u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap()),
+                    if on { c.green } else { 0xffffffff }
+                );
+            }
+            export(&format!("{mode}-recording-{percent}"), &painter);
+        }
     }
 }
 
@@ -325,8 +351,12 @@ fn links_use_the_current_windows_cursor_scheme() {
     let get = |id| unsafe { LoadCursorW(null_mut(), id) };
     let link = get(IDC_HAND);
     assert!(!link.is_null());
-    for agents in [false, true] {
-        ui.agents = agents;
+    for page in [Page::Pet, Page::Agents, Page::Desktop] {
+        ui.page = page;
+        if page == Page::Desktop {
+            ui.recording = Some(0);
+            ui.view.hotkeys[0] = "Alt+P".into();
+        }
         ui.layout();
         for hit in &ui.hits {
             let r = hit.1;
@@ -344,15 +374,15 @@ fn links_use_the_current_windows_cursor_scheme() {
 }
 
 #[test]
-fn startup_switch_tracks_the_host_on_both_tabs() {
+fn startup_switch_tracks_the_host_on_all_tabs() {
     let mut ui = Ui::new();
     let mut painter = Painter::new(null_mut()).unwrap();
     for mode in ["Light", "Dark"] {
         let c = Palette::new(is_dark(mode));
         ui.colors = c;
         ui.view = example(mode);
-        for agents in [false, true] {
-            ui.agents = agents;
+        for page in [Page::Pet, Page::Agents, Page::Desktop] {
+            ui.page = page;
             ui.layout();
             assert_eq!(ui.at((45, 526)), Some(Startup));
             assert_eq!(ui.at((120, 526)), Some(Startup));
@@ -418,6 +448,64 @@ fn startup_clicks_and_keyboard_never_activate_through_a_notice() {
         assert_eq!(d.take_actions(), [Action::ReadLinks]);
         probe.click(45, 526);
         assert_eq!(d.take_actions(), [Action::ToggleStartup]);
+    }
+    if initialized {
+        unsafe { OleUninitialize() };
+    }
+}
+
+#[test]
+fn fullscreen_and_shortcut_controls_on_hidden_window() {
+    let initialized = unsafe { OleInitialize(null()) >= 0 };
+    {
+        let probe = Probe::new();
+        let d = &probe.dashboard;
+        let tap = |key: u16| unsafe { SendMessageW(d.hwnd(), WM_KEYDOWN, key as usize, 1) };
+        assert!(!d.is_open());
+        probe.click(490, 32);
+        probe.click(716, 105);
+        assert_eq!(d.take_actions(), [Action::ToggleFullscreen]);
+        probe.click(625, 260);
+        tap(VK_ESCAPE);
+        assert!(!d.record_registered("Ctrl+S".into()));
+        assert!(d.take_actions().is_empty());
+        // Use the clickable modifier picker. No keyboard input is sent to Windows.
+        probe.click(625, 260);
+        for x in [440, 518, 596] {
+            probe.click(x, 409);
+        }
+        tap(VK_F11);
+        assert_eq!(
+            d.take_actions(),
+            [Action::SetHotkey(0, "Ctrl+Alt+Shift+F11".into())]
+        );
+        let mut view = example("Light");
+        view.hotkeys[0] = "Ctrl+Alt+Shift+F11".into();
+        d.sync(view);
+        probe.click(625, 318);
+        assert!(d.record_registered("Ctrl+Alt+Shift+F11".into()));
+        assert!(!d.record_registered("Ctrl+Alt+Shift+F11".into()));
+        assert_eq!(
+            d.take_actions(),
+            [Action::SetHotkey(1, "Ctrl+Alt+Shift+F11".into())]
+        );
+        probe.click(721, 260);
+        assert_eq!(d.take_actions(), [Action::SetHotkey(0, String::new())]);
+        probe.click(625, 260);
+        tap(VK_BACK);
+        assert_eq!(d.take_actions(), [Action::SetHotkey(0, String::new())]);
+        probe.click(625, 318);
+        tap(VK_F12);
+        assert!(d.take_actions().is_empty());
+        probe.click(698, 409);
+        assert!(!d.record_registered("Ctrl+S".into()));
+        probe.click(625, 318);
+        unsafe { SendMessageW(d.hwnd(), WM_ACTIVATE, WA_INACTIVE as usize, 0) };
+        assert!(!d.record_registered("Ctrl+S".into()));
+        probe.click(625, 318);
+        probe.click(287, 32);
+        assert!(!d.record_registered("Ctrl+S".into()));
+        assert!(d.take_actions().is_empty());
     }
     if initialized {
         unsafe { OleUninitialize() };

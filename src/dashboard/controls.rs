@@ -4,6 +4,7 @@ use std::{collections::HashMap, ptr::null};
 use windows_sys::Win32::{
     Foundation::RECT,
     Globalization::{GetLocaleInfoEx, LOCALE_SDECIMAL},
+    UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT},
 };
 
 pub const W: i32 = 784;
@@ -11,6 +12,18 @@ pub const H: i32 = 558;
 pub const SCENE: Rect = Rect(24, 76, 336, 192);
 pub const THEMES: [&str; 3] = ["System", "Light", "Dark"];
 pub const SAMPLES: [&str; 4] = ["working", "editing", "needs_approval", "done"];
+pub const MODIFIERS: [(u32, &str); 3] = [
+    (MOD_CONTROL, "Ctrl"),
+    (MOD_ALT, "Alt"),
+    (MOD_SHIFT, "Shift"),
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Page {
+    Pet,
+    Agents,
+    Desktop,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect(pub i32, pub i32, pub i32, pub i32);
@@ -190,7 +203,7 @@ impl Number {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Control {
-    Tab(bool),
+    Tab(Page),
     Visible,
     Minimize,
     Close,
@@ -207,6 +220,11 @@ pub enum Control {
     Badge(Number),
     Track(Number),
     Dock(i32),
+    Fullscreen,
+    Shortcut(usize),
+    Clear(usize),
+    Modifier(u32),
+    CancelRecording,
     Labels,
     Connect(usize),
     Endpoint,
@@ -229,7 +247,10 @@ pub struct Ui {
     pub view: View,
     pub colors: Palette,
     pub separator: char,
-    pub agents: bool,
+    pub page: Page,
+    pub recording: Option<usize>,
+    pub modifiers: u32,
+    pub invalid_shortcut: bool,
     pub scroll: usize,
     pub notice: String,
     pub warning: bool,
@@ -252,7 +273,10 @@ impl Ui {
             view: View::default(),
             colors: Palette::new(false),
             separator: decimal_separator(),
-            agents: false,
+            page: Page::Pet,
+            recording: None,
+            modifiers: 0,
+            invalid_shortcut: false,
             scroll: 0,
             notice: String::new(),
             warning: false,
@@ -290,8 +314,9 @@ impl Ui {
         let hits = &mut self.hits;
         hits.clear();
         let mut hit = |control, bounds| hits.push(Hit(control, bounds));
-        hit(Tab(false), Rect(277, 15, 96, 34));
-        hit(Tab(true), Rect(374, 15, 107, 34));
+        hit(Tab(Page::Pet), Rect(245, 15, 91, 34));
+        hit(Tab(Page::Agents), Rect(337, 15, 101, 34));
+        hit(Tab(Page::Desktop), Rect(439, 15, 104, 34));
         hit(Visible, Rect(554, 14, 106, 36));
         hit(Minimize, Rect(683, 14, 37, 36));
         hit(Close, Rect(729, 14, 37, 36));
@@ -315,7 +340,23 @@ impl Ui {
         }
         hit(Petdex, Rect(23, 442, 122, 35));
         hit(Refresh, Rect(251, 444, 109, 33));
-        if self.agents {
+        if self.page == Page::Desktop {
+            hit(Fullscreen, Rect(689, 87, 52, 36));
+            for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
+                let y = 242 + 58 * i as i32;
+                let bound = !shortcut.is_empty();
+                hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
+                if bound {
+                    hit(Clear(i), Rect(705, y, 32, 36));
+                }
+            }
+            if self.recording.is_some() {
+                for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
+                    hit(Modifier(*mask), Rect(406 + 78 * i as i32, 393, 70, 32));
+                }
+                hit(CancelRecording, Rect(658, 393, 78, 32));
+            }
+        } else if self.page == Page::Agents {
             hit(Labels, Rect(689, 87, 52, 36));
             for i in 0..3 {
                 hit(Connect(i), Rect(631, 150 + i as i32 * 52, 105, 34));
@@ -413,6 +454,12 @@ impl Ui {
             }
             Some(Endpoint) => "Copy the POST address for local apps",
             Some(Notice) => return self.notice.clone(),
+            Some(Fullscreen) => "Hide the pet while the active app fills the screen",
+            Some(Shortcut(i)) if self.view.hotkey_conflicts[i] => "Shortcut unavailable. Record a new shortcut or remove this one.",
+            Some(Shortcut(_)) => "Press a shortcut or click modifiers first. Esc cancels. Backspace clears.",
+            Some(Clear(_)) => "Remove this shortcut",
+            Some(Modifier(_)) => "Choose modifiers, then press a letter, number or F1–F11",
+            Some(CancelRecording) => "Cancel recording   Esc",
             Some(Startup) => "Start Sidestep when you sign in to Windows",
             Some(Theme(0)) => "Follow the Windows app theme",
             Some(Theme(1)) => "Use the light theme",

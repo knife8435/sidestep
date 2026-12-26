@@ -2,8 +2,9 @@
 //! Network and file I/O happen on a worker. Only a completed result is posted back.
 pub(crate) use crate::download::GITHUB_FEED;
 use crate::download::{
-    fetch_release_exe, github_exe, version, windows_x64_exe, Endpoint, EXE_LIMIT, EXE_MIN,
-    FILENAME, INSTALLED, MANIFEST_LIMIT, NO_RELEASE, SAVE_FAILED, UNREACHABLE,
+    fetch_release_asset, fetch_release_exe, github_asset, version, windows_x64_exe, Endpoint,
+    EXE_LIMIT, EXE_MIN, FILENAME, INSTALLED, MANIFEST_LIMIT, NO_RELEASE, SAVE_FAILED,
+    SETUP_FILENAME, UNREACHABLE,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -13,7 +14,7 @@ use std::{
     io::{Read, Seek, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        fs::MetadataExt,
+        fs::{MetadataExt, OpenOptionsExt},
         process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -24,7 +25,7 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::HWND,
-    Storage::FileSystem::{MoveFileW, FILE_ATTRIBUTE_REPARSE_POINT},
+    Storage::FileSystem::{MoveFileW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_SHARE_READ},
     System::SystemInformation::GetWindowsDirectoryW,
     UI::WindowsAndMessaging::PostMessageW,
 };
@@ -37,6 +38,7 @@ const INVALID: &str = "Invalid release manifest.";
 const INVALID_URL: &str = "Check UpdateUrl in preferences.json.";
 const NO_URL: &str = "Set UpdateUrl in preferences.json.";
 const NO_MATCH: &str = "EXE verification failed. Nothing installed.";
+const CHANGED: &str = "Release changed. Check for updates again.";
 type Outcome<T> = Result<T, &'static str>;
 
 impl Endpoint {
@@ -55,6 +57,56 @@ fn digest_valid(digest: &str) -> bool {
     digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn filename(portable: bool) -> &'static str {
+    if portable {
+        FILENAME
+    } else {
+        SETUP_FILENAME
+    }
+}
+
+/// Metadata from a fresh GitHub response, never a cached or custom offer.
+#[derive(Debug)]
+pub struct Verified {
+    pub path: PathBuf,
+    pub version: String,
+    pub portable: bool,
+    pub size: usize,
+    pub sha256: String,
+}
+
+impl Verified {
+    /// Keep this lock until the installer is launched or the bytes have been
+    /// copied to the target volume. Recheck after any handoff to a helper.
+    pub fn open(&self) -> Outcome<File> {
+        let dir = self.path.parent().ok_or(NO_MATCH)?;
+        if self.path.file_name() != Some(filename(self.portable).as_ref())
+            || dir.file_name() != Some(self.version.as_ref())
+            || Release::linked(&self.path)
+            || Release::linked(dir)
+            || Release::linked(dir.parent().ok_or(NO_MATCH)?)
+        {
+            return Err(NO_MATCH);
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&self.path)
+            .map_err(|_| NO_MATCH)?;
+        self.verify_file(&mut file)?;
+        Ok(file)
+    }
+
+    pub fn verify_file(&self, file: &mut File) -> Outcome<()> {
+        if version(&self.version).ok_or(NO_MATCH)? <= version(INSTALLED).ok_or(NO_MATCH)? {
+            return Err(NO_MATCH);
+        }
+        file.rewind().map_err(|_| NO_MATCH)?;
+        Release::verify(file, self.size, &self.sha256)?;
+        file.rewind().map_err(|_| NO_MATCH)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Release {
     number: String,
@@ -62,6 +114,7 @@ struct Release {
     digest: String,
     size: usize,
     github: bool,
+    filename: &'static str,
 }
 
 impl Release {
@@ -73,17 +126,23 @@ impl Release {
             .ok_or(INVALID)
     }
 
-    fn parse(origin: &Endpoint, json: &[u8]) -> Outcome<Option<Self>> {
+    fn parse(origin: &Endpoint, json: &[u8], portable: bool) -> Outcome<Option<Self>> {
         if json.len() > MANIFEST_LIMIT {
             return Err(INVALID);
         }
         let root: Value = serde_json::from_slice(json).map_err(|_| INVALID)?;
-        Self::from_value(origin, &root)
+        let next = Self::from_value(origin, &root, portable)?;
+        // Online Setup needs both assets on its release. Recheck the pair
+        // on live lookups even when the user approved a cached offer.
+        if !portable && origin.github_feed() && next.is_some() {
+            Self::from_github(&root, FILENAME)?;
+        }
+        Ok(next)
     }
 
-    fn from_value(origin: &Endpoint, root: &Value) -> Outcome<Option<Self>> {
+    fn from_value(origin: &Endpoint, root: &Value, portable: bool) -> Outcome<Option<Self>> {
         if origin.github_feed() {
-            return Self::from_github(root);
+            return Self::from_github(root, filename(portable));
         }
         let number = root["version"].as_str().ok_or(INVALID)?;
         if version(number).ok_or(INVALID)? <= version(INSTALLED).ok_or(INVALID)? {
@@ -108,10 +167,11 @@ impl Release {
             digest: digest.into(),
             size: Self::size(entry)?,
             github: false,
+            filename: FILENAME,
         }))
     }
 
-    fn from_github(root: &Value) -> Outcome<Option<Self>> {
+    fn from_github(root: &Value, filename: &'static str) -> Outcome<Option<Self>> {
         let draft = root["draft"].as_bool().ok_or(INVALID)?;
         let prerelease = root["prerelease"].as_bool().ok_or(INVALID)?;
         if draft || prerelease {
@@ -124,16 +184,16 @@ impl Release {
         if version(number).ok_or(INVALID)? <= version(INSTALLED).ok_or(INVALID)? {
             return Ok(None);
         }
-        // The stable release must provide exactly one matching portable EXE.
+        // The stable release must provide exactly one matching EXE.
         // Reconstruct its URL from a validated version. A server-specified
         // URL never controls where GitHub downloads begin.
         let mut matching = root["assets"]
             .as_array()
             .ok_or(INVALID)?
             .iter()
-            .filter(|entry| entry["name"] == FILENAME);
+            .filter(|entry| entry["name"] == filename);
         let entry = matching.next().ok_or(INVALID)?;
-        let url = github_exe(number);
+        let url = github_asset(number, filename);
         if matching.next().is_some()
             || entry["state"] != "uploaded"
             || entry["browser_download_url"].as_str() != Some(url.as_str())
@@ -151,17 +211,18 @@ impl Release {
             digest: digest.into(),
             size: Self::size(entry)?,
             github: true,
+            filename,
         }))
     }
 
-    fn check(origin: &Endpoint, root: &Path, check: &str) -> Outcome<Option<Self>> {
+    fn check(origin: &Endpoint, root: &Path, check: &str, portable: bool) -> Outcome<Option<Self>> {
         let mut data = Vec::new();
         let response = origin.get(MANIFEST_LIMIT, &mut data);
         if response == Err(NO_RELEASE) {
             let _ = Self::remember(root, check, None);
         }
         response?;
-        let release = Self::parse(origin, &data)?;
+        let release = Self::parse(origin, &data, portable)?;
         // A failed cache write must not suppress a valid live offer.
         let _ = Self::remember(root, check, release.as_ref());
         Ok(release)
@@ -194,8 +255,8 @@ impl Release {
                 "tag_name": format!("v{}",release.number),
                 "draft": false, "prerelease": false,
                 "assets": [{
-                    "name": FILENAME, "state":"uploaded", "size":release.size,
-                    "browser_download_url":github_exe(&release.number),
+                    "name": release.filename, "state":"uploaded", "size":release.size,
+                    "browser_download_url":github_asset(&release.number, release.filename),
                     "digest":format!("sha256:{}",release.digest)
                 }]
             })
@@ -225,7 +286,7 @@ impl Release {
 
     // Recheck the manifest fields and its binding to the configured feed on
     // a throttled restart. No request is made and stale files are ignored.
-    fn restore(origin: &Endpoint, root: &Path, check: &str) -> Option<Release> {
+    fn restore(origin: &Endpoint, root: &Path, check: &str, portable: bool) -> Option<Release> {
         let dir = root.join("updates");
         let path = dir.join("offer.json");
         if Self::linked(&dir) || Self::linked(&path) {
@@ -244,17 +305,19 @@ impl Release {
         if saved["check"].as_str() != Some(check) {
             return None;
         }
-        Self::from_value(origin, &saved).ok().flatten()
+        Self::from_value(origin, &saved, portable).ok().flatten()
     }
 
-    fn verify(&self, file: &mut File) -> Outcome<()> {
-        if file.metadata().map_err(|_| SAVE_FAILED)?.len() != self.size as u64 {
+    fn verify(file: &mut File, size: usize, digest: &str) -> Outcome<()> {
+        if !(EXE_MIN..=EXE_LIMIT).contains(&size)
+            || file.metadata().map_err(|_| SAVE_FAILED)?.len() != size as u64
+        {
             return Err(NO_MATCH);
         }
         // Sidestep's MSVC header fits in the first chunk. Stream the digest
         // so checking a cached update doesn't allocate another copy of it.
         let mut buffer = [0u8; 32768];
-        let first = self.size.min(buffer.len());
+        let first = size.min(buffer.len());
         file.read_exact(&mut buffer[..first])
             .map_err(|_| NO_MATCH)?;
         if !windows_x64_exe(&buffer[..first]) {
@@ -262,9 +325,9 @@ impl Release {
         }
         let mut hash = Sha256::new();
         hash.update(&buffer[..first]);
-        let rest = (self.size - first) as u64;
+        let rest = (size - first) as u64;
         let count = std::io::copy(&mut file.take(rest + 1), &mut hash).map_err(|_| SAVE_FAILED)?;
-        if count != rest || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(&self.digest) {
+        if count != rest || !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest) {
             return Err(NO_MATCH);
         }
         Ok(())
@@ -273,18 +336,66 @@ impl Release {
     fn verified_copy(&self, root: &Path) -> Outcome<Option<PathBuf>> {
         let dir = root.join("updates");
         let version = dir.join(&self.number);
-        let target = version.join(FILENAME);
+        let target = version.join(self.filename);
         if !target.exists() {
             return Ok(None);
         }
         if Self::linked(&dir) || Self::linked(&version) || Self::linked(&target) {
             return Err(SAVE_FAILED);
         }
-        self.verify(&mut File::open(&target).map_err(|_| SAVE_FAILED)?)?;
+        Self::verify(
+            &mut File::open(&target).map_err(|_| SAVE_FAILED)?,
+            self.size,
+            &self.digest,
+        )?;
         Ok(Some(target))
     }
 
-    fn download(&self, root: &Path) -> Outcome<PathBuf> {
+    fn fetch(&self, file: &mut File) -> Outcome<()> {
+        if !self.github {
+            self.asset.get(self.size, file)
+        } else if self.filename == FILENAME {
+            fetch_release_exe(&self.number, self.size, file)
+        } else {
+            fetch_release_asset(&self.number, self.filename, self.size, file)
+        }
+    }
+
+    // A cached offer is useful for the tray, but is never an authority for
+    // installing code. Require the *same* release, filename, length and hash
+    // from the official feed after the user has confirmed the version.
+    fn prepare(
+        &self,
+        root: &Path,
+        manifest: &[u8],
+        fetch: impl FnOnce(&Self, &mut File) -> Outcome<()>,
+    ) -> Outcome<Verified> {
+        let portable = self.filename == FILENAME;
+        let source = Endpoint::parse(GITHUB_FEED).ok_or(INVALID)?;
+        let latest = Self::parse(&source, manifest, portable)?.ok_or(CHANGED)?;
+        if !self.github
+            || latest.number != self.number
+            || latest.filename != self.filename
+            || latest.size != self.size
+            || !latest.digest.eq_ignore_ascii_case(&self.digest)
+        {
+            return Err(CHANGED);
+        }
+        let path = latest.download(root, fetch)?;
+        Ok(Verified {
+            path,
+            version: latest.number,
+            portable,
+            size: latest.size,
+            sha256: latest.digest,
+        })
+    }
+
+    fn download(
+        &self,
+        root: &Path,
+        fetch: impl FnOnce(&Self, &mut File) -> Outcome<()>,
+    ) -> Outcome<PathBuf> {
         let mut dir = root.to_owned();
         for segment in ["updates", &self.number] {
             dir.push(segment);
@@ -294,7 +405,7 @@ impl Release {
                 return Err(SAVE_FAILED);
             }
         }
-        let target = dir.join(FILENAME);
+        let target = dir.join(self.filename);
         if let Some(copy) = self.verified_copy(root)? {
             return Ok(copy);
         }
@@ -309,13 +420,9 @@ impl Release {
             .open(&staging)
             .map_err(|_| SAVE_FAILED)?;
         let result = (|| {
-            if self.github {
-                fetch_release_exe(&self.number, self.size, &mut file)?;
-            } else {
-                self.asset.get(self.size, &mut file)?;
-            }
+            fetch(self, &mut file)?;
             file.rewind().map_err(|_| SAVE_FAILED)?;
-            self.verify(&mut file)?;
+            Self::verify(&mut file, self.size, &self.digest)?;
             file.sync_all().map_err(|_| SAVE_FAILED)?;
             drop(file);
             // MoveFileW never overwrites an existing destination.
@@ -354,6 +461,42 @@ fn reveal(path: &Path) -> Outcome<()> {
 enum Completed {
     Check(Option<Release>, Option<PathBuf>, bool),
     Download(PathBuf),
+    Install(Verified),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Portable,
+    Setup,
+    DownloadOnly,
+}
+
+impl Mode {
+    fn detect(exe: &Path, root: &Path) -> Self {
+        let Some(dir) = exe.parent() else {
+            return Self::DownloadOnly;
+        };
+        if crate::config::portable(dir) {
+            return Self::Portable;
+        }
+        // Source builds also use AppData. Only the installed EXE can
+        // request an MSI upgrade of this user's copy.
+        let marker = dir.join("Sidestep.installed");
+        if marker.is_file()
+            && root.parent().is_some_and(|local| {
+                let target = local.join("Programs/Sidestep-Rust/Sidestep.exe");
+                matches!((target.canonicalize(), exe.canonicalize()), (Ok(a), Ok(b)) if a == b)
+            })
+        {
+            Self::Setup
+        } else {
+            Self::DownloadOnly
+        }
+    }
+
+    fn installs(self, release: &Release) -> bool {
+        release.github && self != Self::DownloadOnly
+    }
 }
 
 pub struct Updater {
@@ -366,6 +509,8 @@ pub struct Updater {
     status: String,
     available: Option<Release>,
     downloaded: Option<PathBuf>,
+    mode: Mode,
+    verified: Option<Verified>,
 }
 
 fn due(now: i64, last: i64) -> bool {
@@ -384,6 +529,10 @@ impl Updater {
             status: String::new(),
             available: None,
             downloaded: None,
+            mode: std::env::current_exe()
+                .map(|exe| Mode::detect(&exe, data_root))
+                .unwrap_or(Mode::DownloadOnly),
+            verified: None,
         }
     }
 
@@ -398,17 +547,68 @@ impl Updater {
     }
 
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.verified.is_some()
     }
 
     pub fn action(&self) -> Option<&'static str> {
-        self.available.as_ref().map(|_| {
-            if self.downloaded.is_some() {
+        self.available.as_ref().map(|release| {
+            if self.mode.installs(release) {
+                "Update and restart…"
+            } else if self.downloaded.is_some() {
                 "Show downloaded EXE"
             } else {
                 "Download portable EXE"
             }
         })
+    }
+
+    pub fn install_offer(&self) -> Option<(&str, bool)> {
+        let offer = self.available.as_ref()?;
+        (self.mode.installs(offer) && !self.busy())
+            .then_some((&offer.number, self.mode == Mode::Portable))
+    }
+
+    pub fn confirm_install(&mut self, version: &str) {
+        self.confirm_with(
+            version,
+            |source, data| source.get(MANIFEST_LIMIT, data),
+            Release::fetch,
+        );
+    }
+
+    fn confirm_with(
+        &mut self,
+        version: &str,
+        refresh: impl FnOnce(&Endpoint, &mut Vec<u8>) -> Outcome<()> + Send + 'static,
+        fetch: impl FnOnce(&Release, &mut File) -> Outcome<()> + Send + 'static,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let Some(release) = self.available.clone().filter(|r| self.mode.installs(r)) else {
+            return;
+        };
+        if release.number != version || release.filename != filename(self.mode == Mode::Portable) {
+            self.status = CHANGED.into();
+            return;
+        }
+        let root = self.root.clone();
+        self.status = "Downloading and verifying…".into();
+        self.start(move || {
+            let mut manifest = Vec::new();
+            refresh(&Endpoint::parse(GITHUB_FEED).ok_or(INVALID)?, &mut manifest)?;
+            release
+                .prepare(&root, &manifest, fetch)
+                .map(Completed::Install)
+        });
+    }
+
+    pub fn take_verified(&mut self) -> Option<Verified> {
+        self.verified.take()
+    }
+
+    pub fn install_failed(&mut self, message: &str) {
+        self.status = message.into();
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
@@ -465,6 +665,8 @@ impl Updater {
         let timestamp = restore.unwrap_or(now);
         let check = format!("{}-{:x}", timestamp, Sha256::digest(self.url.as_bytes()));
         let root = self.root.clone();
+        let mode = self.mode;
+        let portable = mode != Mode::Setup;
         self.automatic = last.is_some();
         self.status = if restore.is_some() {
             "Checked within 24 hours."
@@ -474,12 +676,13 @@ impl Updater {
         .into();
         self.start(move || {
             let next = if restore.is_some() {
-                Release::restore(&source, &root, &check)
+                Release::restore(&source, &root, &check, portable)
             } else {
-                Release::check(&source, &root, &check)?
+                Release::check(&source, &root, &check, portable)?
             };
             let copy = next
                 .as_ref()
+                .filter(|r| !mode.installs(r))
                 .and_then(|r| r.verified_copy(&root).ok().flatten());
             Ok(Completed::Check(next, copy, restore.is_some()))
         });
@@ -490,7 +693,7 @@ impl Updater {
         if self.busy() {
             return;
         }
-        let Some(release) = self.available.clone() else {
+        let Some(release) = self.available.clone().filter(|r| !self.mode.installs(r)) else {
             return;
         };
         let root = self.root.clone();
@@ -507,7 +710,11 @@ impl Updater {
             });
         } else {
             self.status = "Downloading and verifying…".into();
-            self.start(move || release.download(&root).map(Completed::Download));
+            self.start(move || {
+                release
+                    .download(&root, Release::fetch)
+                    .map(Completed::Download)
+            });
         }
     }
 
@@ -558,6 +765,10 @@ impl Updater {
             Ok(Completed::Download(path)) => {
                 self.downloaded = Some(path);
                 "EXE verified. Install manually.".into()
+            }
+            Ok(Completed::Install(package)) => {
+                self.verified = Some(package);
+                "Update verified. Restarting…".into()
             }
             Err(message) => message.into(),
         };

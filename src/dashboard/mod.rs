@@ -28,6 +28,9 @@ pub struct View {
     pub size: i32,
     pub dock: i32,
     pub run_at_startup: bool,
+    pub auto_hide: bool,
+    pub hotkeys: [String; 2],
+    pub hotkey_conflicts: [bool; 2],
     pub theme: String,
     pub labels: bool,
     pub listening: bool,
@@ -45,6 +48,8 @@ pub enum Action {
     Toggle,
     ToggleDodge,
     ToggleStartup,
+    ToggleFullscreen,
+    SetHotkey(usize, String),
     ToggleLabels,
     ToggleApi,
     SetSpace(i32),
@@ -99,6 +104,11 @@ impl Dashboard {
 
     pub fn notify(&self, text: &str, warning: bool) {
         self.0.notify(text, warning);
+    }
+
+    /// Registered shortcuts reach the app as WM_HOTKEY instead of WM_KEYDOWN.
+    pub fn record_registered(&self, binding: String) -> bool {
+        self.0.record_registered(binding)
     }
 
     pub fn sync(&self, view: View) {

@@ -2,7 +2,9 @@
 //! also drive dynamic row widths, themes, badges and keyboard focus rings.
 
 use super::{
-    controls::{Control::*, Number, Rect, Ui, H, SAMPLES, SCENE, SLIDERS, THEMES, W},
+    controls::{
+        Control::*, Number, Page, Rect, Ui, H, MODIFIERS, SAMPLES, SCENE, SLIDERS, THEMES, W,
+    },
     ink::{Ink, CENTER, LEFT, RIGHT, WRAP},
     theme::{accent, alpha},
 };
@@ -26,10 +28,10 @@ impl Ui {
         let card = Rect(382, 76, 378, 404);
         ink.fill(c.card, card, 18);
         ink.outline(c.line, 1., card, 18);
-        if self.agents {
-            self.agent_controls(ink);
-        } else {
-            self.pet_controls(ink);
+        match self.page {
+            Page::Pet => self.pet_controls(ink),
+            Page::Agents => self.agent_controls(ink),
+            Page::Desktop => self.desktop_controls(ink),
         }
         self.footer(ink);
         if self.editing.is_none() {
@@ -65,19 +67,20 @@ impl Ui {
         let c = self.colors;
         ink.mark();
         ink.text("Sidestep", 22, 2, c.text, Rect(68, 12, 164, 39), LEFT);
-        ink.fill(c.soft, Rect(274, 13, 210, 38), 12);
-        for (agents, name, icon, icon_dx, label_dx) in [
-            (false, "Pet", "paw", 26, 42),
-            (true, "Agents", "agents", 21, 37),
+        ink.fill(c.soft, Rect(242, 13, 304, 38), 12);
+        for (page, name, icon, icon_dx, label_dx) in [
+            (Page::Pet, "Pet", "paw", 29, 45),
+            (Page::Agents, "Agents", "agents", 22, 38),
+            (Page::Desktop, "Desktop", "desktop", 21, 37),
         ] {
-            let Some(Rect(x, _, w, _)) = self.area(Tab(agents)) else {
+            let Some(Rect(x, _, w, _)) = self.area(Tab(page)) else {
                 continue;
             };
-            let selected = self.agents == agents;
+            let selected = self.page == page;
             if selected {
                 ink.fill(0x1821402d, Rect(x, 17, w, 32), 9);
                 ink.fill(c.card, Rect(x, 16, w, 32), 9);
-            } else if self.over(Tab(agents)) {
+            } else if self.over(Tab(page)) {
                 ink.fill(c.hover, Rect(x, 16, w, 32), 9);
             }
             let fg = if selected { c.green } else { c.muted };
@@ -397,6 +400,189 @@ impl Ui {
                 if selected { c.green } else { c.muted },
                 Rect(x, 423, 108, 32),
                 CENTER,
+            );
+        }
+    }
+
+    fn desktop_controls(&self, ink: &Ink) {
+        let c = self.colors;
+        ink.text(
+            "Hide in fullscreen",
+            19,
+            2,
+            c.text,
+            Rect(406, 90, 270, 29),
+            LEFT,
+        );
+        self.toggle(ink, Fullscreen, self.view.auto_hide);
+        ink.text(
+            "Your pet returns when you leave fullscreen\nunless you hid it yourself.",
+            13,
+            0,
+            c.muted,
+            Rect(406, 116, 308, 43),
+            WRAP,
+        );
+        ink.fill(c.line, Rect(406, 168, 330, 1), 0);
+        ink.text(
+            "Global shortcuts",
+            19,
+            2,
+            c.text,
+            Rect(406, 180, 330, 29),
+            LEFT,
+        );
+        ink.text(
+            "These work even when settings are closed.",
+            13,
+            0,
+            c.muted,
+            Rect(406, 207, 330, 23),
+            LEFT,
+        );
+        for (i, title) in ["Show or hide pet", "Bring pet home"]
+            .into_iter()
+            .enumerate()
+        {
+            let id = Shortcut(i);
+            let Some(r) = self.area(id) else { continue };
+            let recording = self.recording == Some(i);
+            let conflict = !recording && self.view.hotkey_conflicts[i];
+            let value = &self.view.hotkeys[i];
+            let text = if recording {
+                "Press keys…"
+            } else if value.is_empty() {
+                "Set shortcut"
+            } else {
+                value
+            };
+            ink.text(
+                title,
+                14,
+                1,
+                c.text,
+                Rect(406, r.1 - if conflict { 10 } else { 0 }, 135, 36),
+                LEFT,
+            );
+            if conflict {
+                ink.text(
+                    "Unavailable",
+                    12,
+                    1,
+                    c.red,
+                    Rect(406, r.1 + 17, 135, 22),
+                    LEFT,
+                );
+            }
+            let highlight = recording || self.over(id);
+            ink.fill(if highlight { c.mint } else { c.paper }, r, 9);
+            ink.outline(
+                if conflict {
+                    c.red
+                } else if highlight {
+                    c.edge
+                } else {
+                    c.line
+                },
+                1.,
+                r,
+                9,
+            );
+            ink.text(
+                text,
+                13,
+                1,
+                if conflict { c.red } else { c.green },
+                r,
+                CENTER,
+            );
+            if let Some(clear) = self.area(Clear(i)) {
+                let over = self.over(Clear(i));
+                if over {
+                    ink.fill(c.close_hover, clear, 9);
+                }
+                ink.icon(
+                    "close",
+                    721.,
+                    (clear.1 + 18) as f32,
+                    if over { c.red } else { c.muted },
+                    0.9,
+                );
+            }
+        }
+        ink.fill(c.line, Rect(406, 351, 330, 1), 0);
+        if self.recording.is_some() {
+            ink.text(
+                "Press a shortcut or choose modifiers first.",
+                13,
+                1,
+                c.text,
+                Rect(406, 361, 330, 26),
+                LEFT,
+            );
+            for (mask, label) in MODIFIERS {
+                let id = Modifier(mask);
+                let Some(r) = self.area(id) else { continue };
+                let active = self.modifiers & mask != 0;
+                ink.fill(
+                    if active || self.over(id) {
+                        c.mint
+                    } else {
+                        c.soft
+                    },
+                    r,
+                    9,
+                );
+                if active {
+                    ink.outline(c.edge, 1., r, 9);
+                }
+                ink.text(
+                    label,
+                    13,
+                    1,
+                    if active { c.green } else { c.text },
+                    r,
+                    CENTER,
+                );
+            }
+            if let Some(r) = self.area(CancelRecording) {
+                if self.over(CancelRecording) {
+                    ink.fill(c.soft, r, 9);
+                }
+                ink.text("Cancel", 13, 1, c.muted, r, CENTER);
+            }
+            ink.text(
+                if self.invalid_shortcut {
+                    "Try Ctrl or Alt with A–Z, 0–9 or F1–F11."
+                } else {
+                    "Use Ctrl or Alt with A–Z, 0–9 or F1–F11."
+                },
+                13,
+                0,
+                if self.invalid_shortcut {
+                    c.red
+                } else {
+                    c.muted
+                },
+                Rect(406, 431, 330, 26),
+                LEFT,
+            );
+        } else {
+            ink.text(
+                "Click a shortcut to set or change it.",
+                14,
+                1,
+                c.text,
+                Rect(406, 367, 330, 26),
+                LEFT,
+            );
+            ink.text(
+                "Use Ctrl or Alt with a letter, number or F1–F11.\nYou can also add Shift.",
+                13,
+                0,
+                c.muted,
+                Rect(406, 394, 330, 50),
+                WRAP,
             );
         }
     }

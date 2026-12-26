@@ -4,12 +4,16 @@
 #[path = "../download.rs"]
 mod download;
 mod payload;
+#[path = "../restart.rs"]
+mod restart;
 mod stage;
 mod ui;
+mod upgrade;
 
 use payload::{Pin, VerifiedExe};
 use std::{
     env,
+    ffi::OsStr,
     io::{self, Write},
     path::Path,
     process::ExitCode,
@@ -57,18 +61,29 @@ fn fetch(pin: Pin, received: Arc<AtomicUsize>) -> Outcome<VerifiedExe> {
     })
 }
 
-fn interactive() -> Outcome<()> {
+fn interactive(parent: Option<&OsStr>) -> Outcome<()> {
     let pin = Pin::embedded()?;
     let size = pin.bytes;
-    let Some(desktop) = ui::confirm(size, stage::desktop_available())? else {
+    let existing = if let Some(pid) = parent {
+        restart::wait_for_exit(pid)?;
+        stage::local_app_data().and_then(upgrade::Installation::find)
+    } else {
+        None
+    };
+    let Some(desktop) =
+        upgrade::desktop_choice(existing.as_ref(), stage::desktop_shortcut(), |available| {
+            ui::confirm(size, available)
+        })?
+    else {
         return Ok(());
     };
     let received = Arc::<AtomicUsize>::default();
     let counter = Arc::clone(&received);
     // The worker only reads from GitHub and checks bytes in memory. Closing
     // the dialog exits without ever staging or installing the download.
+    let download_pin = pin.clone();
     let transfer = thread::Builder::new()
-        .spawn(move || fetch(pin, counter))
+        .spawn(move || fetch(download_pin, counter))
         .map_err(|_| "Unable to start the download. Close other apps and try again.")?;
     if !ui::progress(&transfer, &received, size)? {
         return Ok(());
@@ -77,9 +92,28 @@ fn interactive() -> Outcome<()> {
         .join()
         .map_err(|_| "The download was interrupted. Please try again.")??;
     let stage = stage::Stage::prepare(exe)?;
-    match stage.install(desktop && stage::desktop_available())? {
-        0 => ui::success(false),
-        3010 => ui::success(true),
+    let code = stage.install(desktop && stage::desktop_shortcut().is_some())?;
+    finish(
+        code,
+        || match existing {
+            Some(previous) => previous.restart(&pin, |cmd| cmd.spawn().map(drop)),
+            None => {
+                ui::success(false);
+                Ok(())
+            }
+        },
+        ui::success,
+    )
+}
+
+fn finish(
+    code: i32,
+    installed: impl FnOnce() -> Outcome<()>,
+    reboot: impl FnOnce(bool),
+) -> Outcome<()> {
+    match code {
+        0 => return installed(),
+        3010 | 1641 => reboot(true),
         1602 => (),
         1618 => return Err("Another installation is running. Wait for it to finish, then try again."),
         1638 => return Err("A different version of Sidestep is already installed. Check Installed apps in Windows Settings."),
@@ -91,7 +125,10 @@ fn interactive() -> Outcome<()> {
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
-        [] => interactive().inspect_err(|message| ui::error(message)),
+        [] => interactive(None).inspect_err(|message| ui::error(message)),
+        [flag, pid] if flag == "--upgrade" => {
+            interactive(Some(pid)).inspect_err(|message| ui::error(message))
+        }
         [flag, path] if flag == "--verify-package" => Pin::embedded()
             .and_then(|pin| pin.local(Path::new(path)))
             .and_then(stage::Stage::prepare)
@@ -176,6 +213,26 @@ mod tests {
             } else {
                 assert!(result.is_err(), "{mode}");
             }
+        }
+    }
+
+    #[test]
+    fn launch_only_after_completed_msi_transaction() {
+        let no_launch = || panic!("unexpected app restart");
+        let no_reboot = |_| panic!("unexpected reboot prompt");
+        assert_eq!(finish(0, || Ok(()), no_reboot), Ok(()));
+        assert_eq!(
+            finish(0, || Err("launch failed"), no_reboot),
+            Err("launch failed")
+        );
+        assert_eq!(finish(1602, no_launch, no_reboot), Ok(()));
+        for code in [3010, 1641] {
+            let mut prompted = false;
+            finish(code, no_launch, |restart| prompted = restart).unwrap();
+            assert!(prompted);
+        }
+        for code in [1603, 1618, 1638] {
+            assert!(finish(code, no_launch, no_reboot).is_err());
         }
     }
 }

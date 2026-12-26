@@ -20,6 +20,8 @@ Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Onc
 
 Sidestep runs offline without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
 
+> **New in [v1.0.1](https://github.com/knife8435/sidestep/releases/tag/v1.0.1)** · Hide Pip during fullscreen games and videos, set global shortcuts and install future updates from the tray. Using v1.0.0? [Upgrade manually](docs/USAGE.md#settings-and-updates) this time.
+
 <p align="center">
   <img src="docs/images/pet.png" width="49%" alt="Pet settings in the light theme with Pip and four movement and size sliders">
   <img src="docs/images/agents.png" width="49%" alt="Agents settings in the dark theme with optional connections and reaction previews">
@@ -38,11 +40,12 @@ The downloads are unsigned. You can [verify the size and SHA-256 of either EXE](
 
 Hold **Shift** or **Alt** and drag Pip to set a new home. Click the tray icon to open settings.
 
-Want Pip to greet you when you sign in? Turn on **Run at startup** at the bottom left of either settings tab. It starts off and applies only to your Windows account.
+Want Pip to greet you when you sign in? Turn on **Run at startup** at the bottom left of Settings. It starts off and applies only to your Windows account.
 
 ## Make it yours
 
 - **Movement** · Tune trigger distance, dodge speed, return delay and size. Click any value to type it.
+- **Desktop** · Pip steps out of fullscreen games and videos by default. [Set global shortcuts](docs/USAGE.md#fullscreen-and-shortcuts) to show or hide Pip and bring Pip home.
 - **Pets** · Drop in an animated GIF, WebP, PNG sequence or [custom sprite pack](docs/PETS.md).
 - **Appearance** · Follow Windows or choose a light or dark theme. Buttons use your Windows Link Select pointer.
 - **Reactions** · Try a preview in **Agents**, connect Codex, Claude Code or Antigravity, or send your own [local events](adapters/README.md).
@@ -53,7 +56,7 @@ The local API starts off. The [optional adapter scripts](adapters/) and [user gu
 
 Sidestep checks GitHub for updates at launch at most once a day. To skip these requests, turn off **Check on startup** in the tray’s **Updates** menu.
 
-When a new version is available, you can download the verified portable EXE from the tray. Sidestep never runs it automatically. If you installed Sidestep with Setup, run the latest Setup to upgrade. See [how to update and keep your settings](docs/USAGE.md#settings-and-updates).
+When a new version is available, choose **Update and restart** from the tray and confirm the version. Sidestep checks the download against GitHub’s SHA-256 digest, then replaces the portable EXE or opens Setup for installed copies. Custom feeds only offer downloads. See [how to update and keep your settings](docs/USAGE.md#settings-and-updates).
 
 ## Build and contribute
 

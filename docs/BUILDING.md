@@ -16,26 +16,25 @@ Use a source checkout or extract GitHub’s **Source code** ZIP. If you already 
 ```powershell
 git clone https://github.com/knife8435/sidestep.git
 Set-Location sidestep
-cargo build --release --locked
-.\target\release\Sidestep.exe --settings
+cargo build --locked --release
 ```
 
 The first build downloads the crates pinned in `Cargo.lock`. Subsequent builds can use `cargo build --locked --release --offline` with those crates cached. If `rc.exe` cannot be found, set `$env:RC` to its full path or use a Visual Studio developer shell.
 
-A normal build uses `%LOCALAPPDATA%\Sidestep-Rust`. To try an isolated copy, first quit any running Sidestep from the tray. Run these commands in the source root to start with an empty portable profile and startup update checks disabled.
+Running `.\target\release\Sidestep.exe --settings` uses `%LOCALAPPDATA%\Sidestep-Rust` by default. An unmarked development build offers downloads only. Setup upgrades require the installed copy in its MSI directory. To try an isolated copy, first quit any running Sidestep from the tray. Run these commands in the source root to start with an empty portable profile and update checks disabled.
 
 ```powershell
 $trial = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("Sidestep-" + [guid]::NewGuid()))
 Copy-Item .\target\release\Sidestep.exe $trial.FullName
 New-Item -ItemType File -Path (Join-Path $trial.FullName 'Sidestep.portable')
 New-Item -ItemType Directory -Path (Join-Path $trial.FullName 'data')
-Set-Content (Join-Path $trial.FullName 'data\preferences.json') '{"AutoUpdate":false}' -Encoding utf8
+Set-Content (Join-Path $trial.FullName 'data\preferences.json') '{"AutoUpdate":false,"UpdateUrl":""}' -Encoding utf8
 & (Join-Path $trial.FullName 'Sidestep.exe') --settings
 ```
 
 ## Run the checks
 
-Use an interactive Windows desktop for native window tests. Quit the app first. The tests use temporary profiles and loopback ports. Client connection tests edit synthetic files.
+Use a disposable Windows desktop for native window tests. Quit the app first. The tests use temporary profiles, synthetic client files and loopback ports. Leave **Run at startup** and agent connections off when trying the app manually.
 
 ```powershell
 rustup component add rustfmt clippy
@@ -43,6 +42,14 @@ rustup component add rustfmt clippy
 ```
 
 This checks formatting and Clippy, runs adapter tests, then runs the optimized Rust suite against a temporary update server. For one quick pass without the mock server, use `cargo test --locked --release`. Tests that require the server skip their network steps in that mode.
+
+For focused checks, run these commands. They simulate foreground coverage, hotkey conflicts and GitHub responses. The portable restart test replaces a running copy of the test binary in a temporary folder. Setup tests check downloads and restart decisions without installing anything.
+
+```powershell
+cargo test --locked --release -- fullscreen hotkey shortcut
+cargo test --locked --release -- update:: apply:: restart::
+cargo test --locked --release --features web-setup --bin SidestepSetup
+```
 
 ## Build the Windows downloads
 
@@ -71,10 +78,12 @@ The verification commands serve the portable EXE from a local update server and 
 | `src/main.rs`, `src/app.rs` | Startup, event loop, signals and commands |
 | `src/startup.rs` | Optional per-user Windows Startup shortcut, target checks and removal |
 | `src/layer.rs`, `src/motion.rs`, `src/position.rs` | Transparent overlay, cursor avoidance and monitor placement |
+| `src/fullscreen.rs`, `src/hotkeys.rs`, `src/native.rs` | Foreground monitor checks, global shortcuts and Win32 messages |
 | `src/dashboard/`, `src/menu.rs`, `src/config.rs` | Settings, native menus and saved preferences |
 | `src/sprites/`, `assets/pip/` | Image decoding, sprite packs, animation and original artwork |
 | `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Event priority, local HTTP and agent connections |
 | `src/update.rs`, `src/download.rs`, `updates/` | Update checks, shared WinHTTP downloads and the local test server |
+| `src/apply.rs`, `src/restart.rs`, `src/setup/upgrade.rs` | Portable replacement and rollback, process handoff and installed upgrades |
 | `src/setup/`, `scripts/setup-msi.ps1`, `scripts/test-msi.ps1` | Web installer, per-user Windows Installer database and package checks |
 | `scripts/test-downloads.ps1` | Local Setup and EXE verification and corruption tests |
 | `build.rs`, `sidestep.rc`, `resources/` | Windows resources generated using the Cargo version |
@@ -90,4 +99,4 @@ node .\assets\pip\meadow.cjs
 node .\assets\branding\generate.cjs
 ```
 
-The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app. For settings images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --release --locked render_both_tabs`. Review `Light-125.png` and `Dark-agents.png` before copying them to `docs/images/pet.png` and `docs/images/agents.png`. Remove the environment variable when finished.
+The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app. For settings images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --locked --release render_all_tabs`. Review `Light-125.png`, `Dark-agents.png` and `Light-desktop.png` before copying them into `docs/images/` as `pet.png`, `agents.png` and `desktop.png` respectively. Remove the environment variable when finished.

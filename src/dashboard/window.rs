@@ -1,5 +1,5 @@
 use super::{
-    controls::{Control, Control::*, Number, Ui, H, SAMPLES, SCENE, THEMES, W},
+    controls::{Control, Control::*, Number, Page, Ui, H, SAMPLES, SCENE, THEMES, W},
     drop_target,
     ink::{dimensions, Painter},
     native::{Editor, Tooltip, BLUR, EDIT_KEY},
@@ -231,6 +231,7 @@ impl Panel {
     }
 
     pub fn close(&self) {
+        self.cancel_recording();
         self.finish_edit(true);
         if unsafe { IsWindowVisible(self.hwnd) } != 0 {
             unsafe {
@@ -586,16 +587,77 @@ impl Panel {
         }
     }
 
+    fn cancel_recording(&self) {
+        let mut ui = self.ui.borrow_mut();
+        if ui.recording.take().is_some() {
+            ui.modifiers = 0;
+            ui.invalid_shortcut = false;
+            ui.layout();
+            drop(ui);
+            self.invalidate();
+        }
+    }
+
+    pub fn record_registered(&self, binding: String) -> bool {
+        let Some(i) = self.ui.borrow().recording else {
+            return false;
+        };
+        self.cancel_recording();
+        // Only the host can confirm that Windows accepted the shortcut.
+        self.emit(Action::SetHotkey(i, binding));
+        true
+    }
+
+    fn record_key(&self, key: u16, repeated: bool) -> bool {
+        if self.ui.borrow().recording.is_none() {
+            return false;
+        }
+        if repeated {
+            return true;
+        }
+        match key {
+            VK_ESCAPE => self.cancel_recording(),
+            VK_DELETE | VK_BACK => return self.record_registered(String::new()),
+            VK_TAB => {
+                self.cancel_recording();
+                return false;
+            }
+            VK_MENU | VK_CONTROL | VK_SHIFT | VK_LWIN | VK_RWIN => {}
+            _ => {
+                // Clickable modifiers also allow testing a shortcut owned by
+                // another app without actually invoking its command.
+                let mut mods = self.ui.borrow().modifiers;
+                for (vk, mask) in [
+                    (VK_CONTROL, MOD_CONTROL),
+                    (VK_MENU, MOD_ALT),
+                    (VK_SHIFT, MOD_SHIFT),
+                    (VK_LWIN, MOD_WIN),
+                    (VK_RWIN, MOD_WIN),
+                ] {
+                    if unsafe { GetKeyState(vk.into()) } < 0 {
+                        mods |= mask;
+                    }
+                }
+                if let Some(binding) = crate::hotkeys::binding(key.into(), mods) {
+                    return self.record_registered(binding);
+                }
+                self.ui.borrow_mut().invalid_shortcut = true;
+                self.invalidate();
+            }
+        }
+        true
+    }
+
     fn activate(&self, item: Control) {
         match item {
-            Tab(agents) => {
+            Tab(page) => {
                 {
                     let mut ui = self.ui.borrow_mut();
-                    ui.agents = agents;
+                    ui.page = page;
                     ui.layout();
                 }
                 self.notify("", false);
-                if agents {
+                if page == Page::Agents {
                     self.emit(Action::ReadLinks);
                 }
             }
@@ -639,6 +701,23 @@ impl Panel {
             Badge(n) => self.begin_edit(n),
             Track(_) => {}
             Dock(d) => self.emit(Action::Dock(d)),
+            Fullscreen => self.emit(Action::ToggleFullscreen),
+            Shortcut(i) => {
+                self.notify("", false);
+                let mut ui = self.ui.borrow_mut();
+                ui.recording = Some(i);
+                ui.focus = Some(item);
+                ui.layout();
+            }
+            Clear(i) => self.emit(Action::SetHotkey(i, String::new())),
+            Modifier(mask) => {
+                let mut ui = self.ui.borrow_mut();
+                ui.modifiers ^= mask;
+                ui.invalid_shortcut = false;
+                drop(ui);
+                self.invalidate();
+            }
+            CancelRecording => self.cancel_recording(),
             Labels => self.emit(Action::ToggleLabels),
             Connect(i) => self.emit(Action::Connect(i)),
             Endpoint => self.emit(Action::CopyEndpoint),
@@ -722,6 +801,9 @@ impl Panel {
             ui.pressed = ui.at(p);
             ui.pressed
         };
+        if !matches!(target, Some(Modifier(_) | CancelRecording)) {
+            self.cancel_recording();
+        }
         self.invalidate();
         if target.is_none() {
             if p.1 < 62 {
@@ -814,6 +896,7 @@ impl Panel {
     }
 
     fn drop_files(&self, paths: Vec<PathBuf>) {
+        self.cancel_recording();
         self.finish_edit(true);
         for path in paths {
             self.emit(Action::Import(path));
@@ -825,6 +908,9 @@ impl Panel {
             WM_CLOSE => self.close(),
             WM_SIZE => {
                 let minimized = w == SIZE_MINIMIZED as usize;
+                if minimized {
+                    self.cancel_recording();
+                }
                 if self.minimized.replace(minimized) && !minimized {
                     self.request_thumb();
                     self.invalidate();
@@ -868,8 +954,10 @@ impl Panel {
                 );
             }
             WM_TIMER if w == NOTICE => self.notify("", false),
+            WM_KEYDOWN | WM_SYSKEYDOWN if self.record_key(w as u16, l & (1 << 30) != 0) => {}
             WM_KEYDOWN if self.keyboard(w as u16) => {}
             WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
+                self.cancel_recording();
                 self.finish_edit(true);
                 return DefWindowProcW(self.hwnd, msg, w, l);
             }

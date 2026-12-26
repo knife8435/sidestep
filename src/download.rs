@@ -1,5 +1,5 @@
 //! Bounded WinHTTP downloads shared by the desktop app and web setup.
-//! Only fetch_release_exe can follow a redirect, and only to GitHub's CDN.
+//! Only pinned release downloads can follow a redirect, and only to GitHub's CDN.
 use std::{
     ffi::c_void,
     io::Write,
@@ -13,6 +13,7 @@ pub(crate) const GITHUB_FEED: &str =
 const RELEASES: &str = "https://github.com/knife8435/sidestep/releases";
 pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const FILENAME: &str = "Sidestep-Portable-win-x64.exe";
+pub(crate) const SETUP_FILENAME: &str = "Sidestep-Setup-win-x64.exe";
 const LOCATION_LIMIT: usize = 8192;
 pub(crate) const MANIFEST_LIMIT: usize = 64 * 1024;
 pub(crate) const EXE_MIN: usize = 96;
@@ -309,8 +310,8 @@ pub(crate) fn version(s: &str) -> Option<[u16; 3]> {
     parts.next().is_none().then_some(number)
 }
 
-pub(crate) fn github_exe(number: &str) -> String {
-    format!("{RELEASES}/download/v{number}/{FILENAME}")
+pub(crate) fn github_asset(number: &str, filename: &str) -> String {
+    format!("{RELEASES}/download/v{number}/{filename}")
 }
 
 /// Download the pinned, version-specific portable asset, never "latest".
@@ -320,10 +321,22 @@ pub(crate) fn fetch_release_exe(
     size: usize,
     writer: &mut impl Write,
 ) -> Result<(), &'static str> {
-    if version(number).is_none() || !(EXE_MIN..=EXE_LIMIT).contains(&size) {
-        return Err("Invalid release version or EXE size.");
+    fetch_release_asset(number, FILENAME, size, writer)
+}
+
+pub(crate) fn fetch_release_asset(
+    number: &str,
+    filename: &str,
+    size: usize,
+    writer: &mut impl Write,
+) -> Result<(), &'static str> {
+    if !matches!(filename, FILENAME | SETUP_FILENAME)
+        || version(number).is_none()
+        || !(EXE_MIN..=EXE_LIMIT).contains(&size)
+    {
+        return Err("Invalid release version, asset or EXE size.");
     }
-    let asset = Endpoint::parse(&github_exe(number)).ok_or(UNREACHABLE)?;
+    let asset = Endpoint::parse(&github_asset(number, filename)).ok_or(UNREACHABLE)?;
     if let Some(cdn) = asset.get_once(size, writer, true)? {
         cdn.get(size, writer)?;
     }
@@ -360,7 +373,7 @@ mod tests {
     #[test]
     fn github_redirect_policy() {
         let source = Endpoint::parse(GITHUB_FEED).unwrap();
-        let asset = Endpoint::parse(&github_exe("1.0.0")).unwrap();
+        let asset = Endpoint::parse(&github_asset("1.0.0", FILENAME)).unwrap();
         let signed = "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?a=%2B&b=2";
         let location = || Some(signed.to_string());
         assert_eq!(
@@ -393,9 +406,13 @@ mod tests {
 
     #[test]
     fn pinned_release_url_and_input_limits() {
-        assert_eq!(github_exe("1.0.0"), "https://github.com/knife8435/sidestep/releases/download/v1.0.0/Sidestep-Portable-win-x64.exe");
+        assert_eq!(github_asset("1.0.0", FILENAME), "https://github.com/knife8435/sidestep/releases/download/v1.0.0/Sidestep-Portable-win-x64.exe");
+        assert_eq!(github_asset("1.0.0", SETUP_FILENAME), "https://github.com/knife8435/sidestep/releases/download/v1.0.0/Sidestep-Setup-win-x64.exe");
         // Fail before opening any connection for a bad build-time pin.
         let mut bytes = Vec::new();
+        for invalid in ["", "../Sidestep.exe", "Other.exe", "Sidestep.zip"] {
+            assert!(fetch_release_asset("1.0.0", invalid, 100, &mut bytes).is_err());
+        }
         for invalid in [
             "",
             "1.0",

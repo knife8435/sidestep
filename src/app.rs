@@ -12,7 +12,8 @@ use crate::{
     dashboard::{self, Action, Dashboard, View},
     dialogs,
     feed::{self, Feed},
-    hooks,
+    fullscreen, hooks,
+    hotkeys::Hotkeys,
     layer::Layer,
     menu::{self, Command, Tray},
     native::{self, Notice, Window},
@@ -57,7 +58,12 @@ pub struct App {
     pet: Layer,
     label: Option<Layer>,
     caption: Option<Frame>,
+    // The tray and Settings always report the user's choice independently of
+    // whether the foreground window temporarily suppresses both layers.
     visible: bool,
+    fullscreen: bool,
+    next_fullscreen: u64,
+    hotkeys: Hotkeys,
     drag: Option<Drag>,
     was_modifier: bool,
     pause_until: u64,
@@ -74,6 +80,7 @@ pub struct App {
     panel: Option<Dashboard>,
     failure: Option<String>,
     updates: Updater,
+    installing: bool,
     tray: Tray,
     icon: HICON,
     dialogs: VecDeque<modal::Dialog>,
@@ -113,6 +120,15 @@ impl App {
         }
         let tray = Tray::new(receiver.0, icon);
         let updates = Updater::new(&options.update_url, &root, receiver.0, native::UPDATE);
+        let mut hotkeys = Hotkeys::new(receiver.0);
+        for (index, binding) in [&options.toggle_hotkey, &options.summon_hotkey]
+            .into_iter()
+            .enumerate()
+        {
+            // Keep unavailable bindings in the profile so the user can see
+            // and change them, or retry after the other app has closed.
+            let _ = hotkeys.set(index, binding);
+        }
         #[cfg(test)]
         let startup = Some(Registration::isolated(
             root.join("Test Startup"),
@@ -132,6 +148,9 @@ impl App {
             label: None,
             caption: None,
             visible: true,
+            fullscreen: false,
+            next_fullscreen: 0,
+            hotkeys,
             drag: None,
             was_modifier: false,
             pause_until: 0,
@@ -148,6 +167,7 @@ impl App {
             panel: None,
             failure,
             updates,
+            installing: false,
             tray,
             icon,
             dialogs: VecDeque::new(),
@@ -221,6 +241,15 @@ impl App {
             pets: self.library.pets.clone(),
             selected: p.pet.clone(),
             visible: self.visible,
+            auto_hide: self.options.auto_hide,
+            hotkeys: [
+                self.options.toggle_hotkey.clone(),
+                self.options.summon_hotkey.clone(),
+            ],
+            hotkey_conflicts: [
+                !self.options.toggle_hotkey.is_empty() && !self.hotkeys.bound(0),
+                !self.options.summon_hotkey.is_empty() && !self.hotkeys.bound(1),
+            ],
             run_at_startup: self.run_at_startup,
             dodge: p.dodge,
             space: p.space,
@@ -393,16 +422,50 @@ impl App {
     }
     fn toggle(&mut self) {
         self.visible = !self.visible;
+        self.next_fullscreen = 0;
         if self.visible {
             self.anchor();
             self.welcome = self.time() + 650;
         } else {
-            self.drag = None;
-            self.pet.hide();
-            self.clear_caption();
+            self.fullscreen = false;
+            self.hide_layers();
         }
         self.sync();
         self.wake();
+    }
+    fn hide_layers(&mut self) {
+        self.drag = None;
+        self.pet.hide();
+        self.clear_caption();
+    }
+    fn hotkey(&mut self, w: usize, l: isize) {
+        let Some(index) = self.hotkeys.action(w, l) else {
+            return;
+        };
+        if let Some(panel) = &self.panel {
+            let chord = if index == 0 {
+                &self.options.toggle_hotkey
+            } else {
+                &self.options.summon_hotkey
+            };
+            if panel.record_registered(chord.clone()) {
+                return;
+            }
+        }
+        if index == 0 {
+            self.toggle();
+        } else {
+            // Summon is an explicit show request. Keep the saved monitor and
+            // home, and let the pet sit still briefly if the cursor is there.
+            self.release(None);
+            self.visible = true;
+            self.next_fullscreen = 0;
+            self.anchor();
+            self.finish_resize();
+            self.pause_until = self.time() + 700;
+            self.sync();
+            self.wake();
+        }
     }
     fn dock(&mut self, index: i32) {
         self.options.primary.dock = index;
@@ -411,7 +474,7 @@ impl App {
         self.changed();
     }
     fn grab(&mut self, p: POINT) {
-        if !self.visible {
+        if !self.visible || self.fullscreen {
             return;
         }
         let center = self.position.point();
@@ -544,6 +607,9 @@ impl App {
     }
 
     fn tick(&mut self) -> Result<(), String> {
+        self.tick_with(fullscreen::active)
+    }
+    fn tick_with(&mut self, foreground_fullscreen: impl FnOnce() -> bool) -> Result<(), String> {
         let now = self.time();
         let dt = now.saturating_sub(self.last).max(1) as f64 / 1000.;
         self.last = now;
@@ -551,14 +617,33 @@ impl App {
             self.flush();
         }
         self.activity(now);
-        let panel = self.panel.as_ref().is_some_and(Dashboard::is_open);
-        if !self.visible && !panel {
+        if self.visible
+            && now >= self.next_fullscreen
+            && (self.options.auto_hide || self.fullscreen)
+        {
+            self.next_fullscreen = now + 400;
+            let hidden = self.options.auto_hide && foreground_fullscreen();
+            if hidden != self.fullscreen {
+                self.fullscreen = hidden;
+                if hidden {
+                    self.hide_layers();
+                } else {
+                    self.anchor();
+                    self.finish_resize();
+                }
+            }
+        }
+        let draw = self.visible && !self.fullscreen;
+        // Suspend the Settings preview as well when another app takes
+        // fullscreen. Saves, activity expiry and foreground checks still run.
+        if !draw && (self.fullscreen || !self.panel.as_ref().is_some_and(Dashboard::is_open)) {
             let next = self
                 .current
                 .as_ref()
                 .map(|a| a.until + 1)
                 .into_iter()
                 .chain(self.save.due)
+                .chain(self.fullscreen.then_some(self.next_fullscreen))
                 .min();
             self.set_interval(next.map_or(0, |deadline| {
                 deadline.saturating_sub(now).clamp(15, 300000) as u32
@@ -566,20 +651,20 @@ impl App {
             return Ok(());
         }
         let mut fast = false;
-        if self.visible {
+        if draw {
             let pointer = native::pointer();
             let modifier = pointer.is_some() && native::modifier();
             if self.drag.is_some() && (pointer.is_none() || !native::primary_button()) {
                 self.release(pointer);
             }
-            fast = self.draw_pet(now, dt, pointer, modifier)?;
+            fast = self.draw_pet(now, dt.min(0.1), pointer, modifier)?;
         }
         if let Some(d) = &self.panel {
             fast |= d.preview(&self.book, now, dt);
         }
         self.set_interval(if fast {
             15
-        } else if self.visible {
+        } else if draw {
             25
         } else {
             60
@@ -740,6 +825,25 @@ impl App {
             Resume => self.wake(),
             Quit => self.quit(),
             Toggle => self.toggle(),
+            ToggleFullscreen => {
+                self.options.auto_hide = !self.options.auto_hide;
+                self.next_fullscreen = 0;
+                self.changed();
+            }
+            SetHotkey(index, binding) => match self.hotkeys.set(index, &binding) {
+                Ok(()) => {
+                    if index == 0 {
+                        self.options.toggle_hotkey = binding;
+                    } else {
+                        self.options.summon_hotkey = binding;
+                    }
+                    self.changed();
+                }
+                Err(message) => {
+                    self.sync();
+                    self.notify(message, true);
+                }
+            },
             ToggleStartup => {
                 let result = self
                     .startup
@@ -884,6 +988,9 @@ impl App {
     }
     fn command(&mut self, cmd: Command, at: POINT) {
         match cmd {
+            // A worker can finish in a nested menu pump. Only the outer
+            // loop may consume that result or start another update.
+            Command::Check | Command::Download if self.installing => {}
             Command::Open => self.show(),
             Command::Import => {
                 self.show();
@@ -906,7 +1013,7 @@ impl App {
                     self.changed();
                 }
             }
-            Command::Download => self.updates.download_or_show(),
+            Command::Download => self.offer_update(dialogs::confirm, Updater::confirm_install),
             Command::Auto => {
                 self.options.auto_update = !self.options.auto_update;
                 self.updates.set_enabled(self.options.auto_update);
@@ -915,14 +1022,85 @@ impl App {
             _ => {}
         }
     }
+    fn offer_update(
+        &mut self,
+        confirm: impl FnOnce(HWND, &str, &str) -> bool + 'static,
+        begin: impl FnOnce(&mut Updater, &str) + 'static,
+    ) {
+        let Some((number, portable)) = self.updates.install_offer() else {
+            // Custom feeds and unmarked development builds are download-only.
+            self.updates.download_or_show();
+            return;
+        };
+        let version = number.to_owned();
+        let owner = self.owner();
+        let action = if portable {
+            "Sidestep will verify the download from GitHub, replace this portable EXE and restart. Your pets and settings stay in the data folder."
+        } else {
+            "Sidestep will verify Setup from GitHub and close. Setup will download and verify the app, install it and restart Sidestep. If you cancel Setup, reopen Sidestep from Start."
+        };
+        let message = format!("Update to Sidestep {version} and restart?\r\n\r\n{action}");
+        self.dialog(
+            move || confirm(owner, "Update Sidestep", &message),
+            move |app, yes| {
+                if yes {
+                    app.installing = true;
+                    begin(&mut app.updates, &version);
+                }
+            },
+        );
+    }
+    // Run only from the outer loop. A worker notification can arrive while a
+    // nested file picker, native menu or confirmation still owns a window.
+    fn finish_update(&mut self) {
+        if !self.installing || self.exiting {
+            return;
+        }
+        let error = if let Some(package) = self.updates.take_verified() {
+            if let Some(panel) = &self.panel {
+                panel.close();
+                self.drain_panel();
+            }
+            self.flush();
+            if self.save.due.is_some() {
+                "Could not save settings. Update postponed."
+            } else if let Err(error) = crate::apply::start(&package) {
+                error
+            } else {
+                self.quit();
+                return;
+            }
+        } else if self.updates.busy() {
+            return;
+        } else {
+            self.updates.status()
+        }
+        .to_owned();
+        self.installing = false;
+        self.updates.install_failed(&error);
+        let owner = self.owner();
+        self.dialog(
+            move || {
+                dialogs::message(
+                    owner,
+                    "Sidestep update stopped",
+                    &error,
+                    MB_OK | MB_ICONWARNING,
+                )
+            },
+            |_, _| {},
+        );
+    }
     fn dispatch(&mut self, notice: Notice) -> Result<(), String> {
         match notice {
             Notice::Tick => self.tick()?,
             Notice::Show => self.show(),
+            Notice::Hotkey(w, l) => self.hotkey(w, l),
             Notice::Signal(agent, state) => self.signal(agent, state),
             Notice::Grab(p) => self.grab(p),
             Notice::Drop(p) => self.release(p),
             Notice::Display => {
+                self.next_fullscreen = 0;
                 if self.drag.is_none() {
                     self.anchor();
                     self.finish_resize();
@@ -932,7 +1110,7 @@ impl App {
             }
             Notice::Feed => self.drain_feed(),
             Notice::Update => {
-                if self.updates.poll() {
+                if self.updates.poll() && !self.installing {
                     menu::update_completed(
                         &self.updates.title(),
                         self.updates.status(),
@@ -943,6 +1121,9 @@ impl App {
             Notice::Dashboard => self.drain_panel(),
             Notice::Tray(at) => {
                 self.updates.poll();
+                if self.installing && !self.updates.busy() {
+                    return Ok(());
+                }
                 let popup = menu::tray(at, &self.options, self.visible, &self.updates);
                 self.dialog(popup, move |app, cmd| app.command(cmd, at));
             }
@@ -960,6 +1141,10 @@ impl App {
                     break;
                 }
                 self.dispatch(next)?;
+                if !self.dialogs.is_empty() {
+                    self = self.run_dialogs();
+                }
+                self.finish_update();
                 if !self.dialogs.is_empty() {
                     self = self.run_dialogs();
                 }

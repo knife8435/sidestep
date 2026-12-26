@@ -479,6 +479,11 @@ impl Ink<'_> {
                 stroke(1.6, &[(-9., 0.), (-9., 3.)]);
                 stroke(1.6, &[(9., 0.), (9., 3.)]);
             }
+            "desktop" => {
+                self.outline(c, 1.7, Rect(-8, -7, 16, 11), 2);
+                stroke(1.7, &[(0., 4.), (0., 7.)]);
+                stroke(1.7, &[(-4., 7.), (4., 7.)]);
+            }
             "refresh" => {
                 // Clockwise arc ending at -45 degrees. The head follows the
                 // tangent down and right, leaving the gap below the tip.

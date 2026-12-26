@@ -1,5 +1,7 @@
 # Using Sidestep
 
+This guide covers Sidestep 1.0.1 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
+
 ## First launch
 
 Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8435/sidestep/releases). Setup downloads the app for you.
@@ -12,7 +14,7 @@ Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8
 The downloads are unsigned. To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
-$tag = 'v1.0.0'
+$tag = 'v1.0.1'
 $file = 'Sidestep-Portable-win-x64.exe'
 $url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
 $release = Invoke-RestMethod -Uri $url -ErrorAction Stop
@@ -35,7 +37,7 @@ Pip starts near the bottom right. Left-click the tray icon to open settings, or 
 
 ## Start with Windows
 
-Click **Run at startup** at the bottom left of either settings tab. The switch is off by default. Turn it on to start the pet and tray icon at Windows sign-in with the settings window closed. Turn it off to remove the sign-in shortcut. The separate **Check on startup** option in the tray controls update checks.
+Click **Run at startup** at the bottom left of Settings. The switch is off by default. Turn it on to start the pet and tray icon at Windows sign-in with the settings window closed. Turn it off to remove the sign-in shortcut. The separate **Check on startup** option in the tray controls update checks.
 
 The switch adds a shortcut to this exact copy of Sidestep in your Windows Startup folder. The shortcut stays on this PC when you copy a portable profile. Keep the EXE in a stable location, and switch this off before moving or deleting it. To change copies, switch it off in the old copy first. If the old copy is gone, press **Win+R**, enter `shell:startup` and check the target of **Sidestep** before removing a stale shortcut.
 
@@ -57,6 +59,23 @@ Under **Pet**, drag a slider or click its number and type a value. **Enter**, **
 Pick **System**, **Light** or **Dark** at the bottom of the window. Clickable controls use the Link Select pointer from your current Windows cursor scheme.
 
 ![Pet settings in light mode](images/pet.png)
+
+## Fullscreen and shortcuts
+
+Open **Settings → Desktop**. **Hide in fullscreen** starts on. When a foreground game, video or presentation fills a monitor, the pet and its activity label disappear. They return when you leave fullscreen or switch away. If you chose **Hide pet**, the pet stays hidden until you ask to see it again.
+
+![Desktop settings with fullscreen hiding on and both shortcuts unassigned](images/desktop.png)
+
+Both global shortcuts start unassigned and work while Sidestep is running, even with Settings closed.
+
+| Shortcut | What it does |
+| --- | --- |
+| **Show or hide pet** | Toggles your manual visibility choice. |
+| **Bring pet home** | Shows the pet at its saved home and briefly pauses dodging. Fullscreen hiding still takes priority. |
+
+Select **Set shortcut** and press a combination, or click the modifier buttons before pressing the final key. Use **Ctrl**, **Alt** or both, optionally with **Shift**, plus a letter, a digit or **F1–F11**. For example, try **Ctrl+Alt+H**. **Alt+F4** is reserved. Press **Esc** to cancel. Click **×** to clear a binding, or press **Backspace** or **Delete** while recording.
+
+If a new combination is taken, the previous shortcut keeps working. If a saved binding is **Unavailable** at startup, choose a different combination or release it in the other app and set it again. Sidestep saves these choices as `AutoHide`, `ToggleHotkey` and `SummonHotkey` in `preferences.json`. An empty shortcut string disables that action.
 
 ## Bring your own pet
 
@@ -115,10 +134,14 @@ Changes save automatically. Quit the app before manually changing `preferences.j
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **Tray → Updates → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-When a newer version appears, either copy can download the **portable EXE** on request. Sidestep checks the size and SHA-256 against the GitHub release and never runs the file. Back up your profile before replacing the app.
+**Coming from v1.0.0?** Upgrade manually to [v1.0.1](https://github.com/knife8435/sidestep/releases/tag/v1.0.1). [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the new Online Setup.
 
-- **Portable EXE** · Choose **Tray → Update to … → Download portable EXE**, then **Show downloaded EXE**. Quit Sidestep and copy the verified EXE over the original, keeping its filename and the existing `data\` folder.
-- **Installed app** · Get the new **Online Setup** from [Releases](https://github.com/knife8435/sidestep/releases/latest). [Verify it](#first-launch), quit Sidestep and run Setup so Windows can update the installed version and shortcuts.
+For subsequent official releases, choose **Tray → Update to … → Update and restart**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement.
+
+- **Portable** keeps the EXE name, `data\` and any `Sidestep.portable` marker. Sidestep restarts from the new EXE and tries to restore the old one if launch fails. For manual recovery, quit the app, move the new EXE aside and copy `data\updates\<version>\previous.bak` back to the original EXE path and filename.
+- **Installed** opens the verified Setup and closes Sidestep. Setup downloads the matching app, checks it against the digest embedded in Setup, then upgrades and verifies the installation before restarting Sidestep. If you cancel, reopen Sidestep from Start. If Windows asks for a reboot, restart Windows first.
+
+If verification keeps failing, quit Sidestep and move the cached EXE out of `updates\<version>\` in your profile. Keep any `previous.bak`. Reopen Sidestep and check again. Custom update feeds and unmarked development builds only offer **Download portable EXE** and **Show downloaded EXE**.
 
 ## Move or remove Sidestep
 

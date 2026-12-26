@@ -20,7 +20,7 @@ impl VerifiedExe {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
     version: String,
@@ -58,9 +58,14 @@ impl Pin {
     }
 
     pub fn local(&self, path: &Path) -> Outcome<VerifiedExe> {
+        let file = File::open(path).map_err(|_| "Cannot open the specified portable EXE.")?;
+        self.read(&file)
+    }
+
+    pub fn read(&self, file: &File) -> Outcome<VerifiedExe> {
         let mut data = Vec::with_capacity(self.bytes);
-        File::open(path)
-            .and_then(|f| f.take(self.bytes as u64 + 1).read_to_end(&mut data))
+        file.take(self.bytes as u64 + 1)
+            .read_to_end(&mut data)
             .map_err(|_| "Cannot read the specified portable EXE.")?;
         self.verify(data)
     }

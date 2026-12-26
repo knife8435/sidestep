@@ -23,7 +23,7 @@ use windows_sys::{
         },
         UI::Shell::{
             SHGetFolderPathW, CSIDL_COMMON_DESKTOPDIRECTORY, CSIDL_DESKTOPDIRECTORY,
-            SHGFP_TYPE_CURRENT,
+            CSIDL_LOCAL_APPDATA, SHGFP_TYPE_CURRENT,
         },
     },
 };
@@ -31,15 +31,39 @@ use windows_sys::{
 const WRITE_ERROR: &str = "Setup could not prepare the temporary installation files. Check your free disk space and try again.";
 const START_ERROR: &str =
     "Windows Installer could not start. Check that the Windows Installer service is available.";
+pub const MARKER: &[u8] = b"Sidestep installed";
 
 pub struct Stage {
     root: PathBuf,
     locks: Vec<File>,
 }
 
-// The optional desktop link is named Sidestep.lnk. Don't claim a shortcut
-// owned by a previous edition. The component ID matches scripts/setup-msi.ps1.
-pub fn desktop_available() -> bool {
+fn folder(id: u32) -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    if unsafe {
+        SHGetFolderPathW(
+            std::ptr::null_mut(),
+            id as i32,
+            std::ptr::null_mut(),
+            SHGFP_TYPE_CURRENT as u32,
+            buf.as_mut_ptr(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    let len = buf.iter().position(|c| *c == 0)?;
+    let path = PathBuf::from(OsString::from_wide(&buf[..len]));
+    path.is_absolute().then_some(path)
+}
+
+pub fn local_app_data() -> Option<PathBuf> {
+    folder(CSIDL_LOCAL_APPDATA)
+}
+
+// None means unavailable. Some(true) means our MSI component and the current
+// user's shortcut are both present. Don't recreate a link the user deleted.
+pub fn desktop_shortcut() -> Option<bool> {
     let mut buf = [0u16; 260];
     let mut count = buf.len() as u32;
     let ours = unsafe {
@@ -49,28 +73,9 @@ pub fn desktop_available() -> bool {
             &mut count,
         )
     } == INSTALLSTATE_LOCAL;
-    for folder in [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY] {
-        if unsafe {
-            SHGetFolderPathW(
-                std::ptr::null_mut(),
-                folder as i32,
-                std::ptr::null_mut(),
-                SHGFP_TYPE_CURRENT as u32,
-                buf.as_mut_ptr(),
-            )
-        } != 0
-        {
-            return false;
-        }
-        let len = buf.iter().position(|c| *c == 0).unwrap_or_default();
-        let path = PathBuf::from(OsString::from_wide(&buf[..len])).join("Sidestep.lnk");
-        if len == 0
-            || (path.try_exists().unwrap_or(true) && !(ours && folder == CSIDL_DESKTOPDIRECTORY))
-        {
-            return false;
-        }
-    }
-    true
+    let exists = |id| folder(id)?.join("Sidestep.lnk").try_exists().ok();
+    let present = exists(CSIDL_DESKTOPDIRECTORY)?;
+    (!exists(CSIDL_COMMON_DESKTOPDIRECTORY)? && (!present || ours)).then_some(present)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<File> {
@@ -106,6 +111,17 @@ impl Stage {
         Self::new(exe, MSI).map_err(|_| WRITE_ERROR)
     }
 
+    #[cfg(test)]
+    pub fn fixture() -> Self {
+        let (pin, bytes) = crate::payload::fixture();
+        Self::new(pin.verify(bytes).unwrap(), b"test database").unwrap()
+    }
+
+    #[cfg(test)]
+    pub fn directory(&self) -> &Path {
+        &self.root
+    }
+
     fn new(exe: VerifiedExe, database: &[u8]) -> io::Result<Self> {
         let mut id = GUID::from_u128(0);
         if unsafe { CoCreateGuid(&mut id) } < 0 {
@@ -126,7 +142,7 @@ impl Stage {
         // All names and the marker originate in Setup, never in a response.
         for (name, data) in [
             ("Sidestep.exe", exe.bytes()),
-            ("Sidestep.installed", b"Sidestep installed"),
+            ("Sidestep.installed", MARKER),
             ("Sidestep.msi", database),
         ] {
             stage.locks.push(write_file(&stage.root.join(name), data)?);
@@ -176,10 +192,12 @@ mod tests {
 
     #[test]
     fn installed_layout_source_locks_command_and_cleanup() {
-        let (pin, data) = crate::payload::fixture();
-        let stage = Stage::new(pin.verify(data.clone()).unwrap(), b"test database").unwrap();
+        let stage = Stage::fixture();
         let root = stage.root.clone();
-        assert_eq!(fs::read(root.join("Sidestep.exe")).unwrap(), data);
+        assert_eq!(
+            fs::read(root.join("Sidestep.exe")).unwrap(),
+            crate::download::exe_fixture()
+        );
         assert_eq!(
             fs::read(root.join("Sidestep.installed")).unwrap(),
             b"Sidestep installed"

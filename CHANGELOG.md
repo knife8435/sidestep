@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- **Desktop → Hide in fullscreen** hides the pet and its label during fullscreen games, videos and presentations. Your manual **Hide pet** choice stays in effect.
+- Assign global shortcuts to **Show or hide pet** and **Bring pet home**. Both start unassigned. If a shortcut is taken, Sidestep keeps the one that was working.
+- **Update and restart** verifies the official GitHub release after confirmation. Portable copies keep the old EXE for recovery. Installed copies use Setup and restart after a verified upgrade.
+
+**Upgrading from 1.0.0** · [Download 1.0.1](https://github.com/knife8435/sidestep/releases/tag/v1.0.1) and [upgrade manually](docs/USAGE.md#settings-and-updates). The new tray action works for future releases.
+
 ## 1.0.0
 
 The first public Rust release of Sidestep for Windows x64.
