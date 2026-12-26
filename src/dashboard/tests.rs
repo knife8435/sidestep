@@ -1,0 +1,463 @@
+//! These tests use a hidden settings HWND, no global input, client settings
+//! or user profiles. Set SIDESTEP_RENDER_DIR to export the comparison PNGs.
+
+use super::{
+    caption,
+    controls::{Control::*, Number, Ui, SLIDERS},
+    ink::Painter,
+    theme::{is_dark, Palette},
+    Action, Dashboard, View,
+};
+use crate::sprites::PetEntry;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::PathBuf,
+    ptr::{null, null_mut},
+};
+use windows_sys::{
+    core::GUID,
+    Win32::{
+        Foundation::{HWND, RECT},
+        Graphics::GdiPlus as gp,
+        System::{
+            Memory::*,
+            Ole::{OleInitialize, OleUninitialize},
+        },
+        UI::{
+            Controls::{EM_GETSEL, EM_SETSEL},
+            Input::KeyboardAndMouse::*,
+            Shell::DROPFILES,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+fn example(theme: &str) -> View {
+    View {
+        pets: vec![PetEntry::pip()],
+        selected: "pip".into(),
+        visible: true,
+        dodge: true,
+        space: 56,
+        speed: 100,
+        delay: 1500,
+        size: 112,
+        dock: 2,
+        theme: theme.into(),
+        labels: true,
+        port: 47321,
+        animation: "idle".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn numeric_rules_and_layout() {
+    use Number::*;
+    for (n, text, sep, expected) in [
+        (Speed, "+139", '.', Some(139)),
+        (Space, "-8", '.', Some(0)),
+        (Speed, "12.7", '.', None),
+        (Speed, "1e2", '.', None),
+        (Speed, "NaN", '.', None),
+        (Delay, ".3", '.', Some(300)),
+        (Delay, "1,236", ',', Some(1236)),
+        (Delay, "1.2575", ',', Some(1258)),
+        (Delay, "1.0004", '.', Some(1000)),
+        (Delay, "1,234", '.', None),
+        (Delay, "..", '.', None),
+        (Size, "", '.', None),
+        (Port, "0", '.', Some(1)),
+        (Port, "99999999", '.', Some(65535)),
+    ] {
+        assert_eq!(n.parse(text, sep), expected, "{n:?}/{text}");
+    }
+    let mut ui = Ui::new();
+    ui.view = example("System");
+    ui.layout();
+    for n in SLIDERS {
+        let (_, _, low, high, _, _) = n.spec();
+        assert_eq!(n.value_at(414), low);
+        assert_eq!(n.value_at(728), high);
+        for value in low..=high {
+            let text = n.display(value, ',');
+            assert_eq!(n.parse(&text, ','), Some(value));
+        }
+        ui.focus = Some(Badge(n));
+        ui.tab(false);
+        assert_eq!(ui.focus, Some(Track(n)));
+        ui.tab(true);
+        assert_eq!(ui.focus, Some(Badge(n)));
+    }
+    ui.view.dodge = false;
+    ui.layout();
+    assert!(ui.area(Track(Speed)).is_none());
+    assert!(ui.area(Badge(Speed)).is_some());
+    assert!(ui.area(Track(Size)).is_some());
+    ui.view.pets.extend([PetEntry::pip(), PetEntry::pip()]);
+    ui.view.pets[2].id = "mine/import.zip".into();
+    ui.view.pets[2].managed = true;
+    ui.view.selected = "mine/import.zip".into();
+    ui.reveal_selected();
+    ui.layout();
+    assert_eq!(ui.scroll, 1);
+    assert_eq!(ui.at((330, 405)), Some(Manage(2)));
+    assert_eq!(ui.at((280, 405)), Some(Entry(2)));
+    assert!(ui.area(Previous).is_some() && ui.area(Next).is_none());
+}
+
+// Export only when the caller explicitly requests comparison renders.
+fn export(name: &str, painter: &Painter) {
+    let Some(dir) = std::env::var_os("SIDESTEP_RENDER_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file: Vec<u16> = dir
+        .join(format!("{name}.png"))
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    const PNG: GUID = GUID::from_u128(0x557cf406_1a04_11d3_9a73_0000f81ef32e);
+    let mut bitmap = null_mut();
+    unsafe {
+        assert_eq!(
+            gp::GdipCreateBitmapFromScan0(
+                painter.width,
+                painter.height,
+                painter.width * 4,
+                0x26200a,
+                painter.pixels.as_ptr(),
+                &mut bitmap
+            ),
+            gp::Ok
+        );
+        let result = gp::GdipSaveImageToFile(bitmap.cast(), file.as_ptr(), &PNG, null());
+        gp::GdipDisposeImage(bitmap.cast());
+        assert_eq!(result, gp::Ok);
+    }
+}
+
+#[test]
+fn render_both_tabs_and_clockwise_refresh_at_four_dpis() {
+    let book = PetEntry::pip().open(120, true).unwrap();
+    let mut painter = Painter::new(null_mut()).unwrap();
+    for mode in ["Light", "Dark"] {
+        let mut ui = Ui::new();
+        ui.view = example(mode);
+        ui.separator = '.';
+        let c = Palette::new(is_dark(mode));
+        ui.colors = c;
+        ui.idle = Some(book.idle().clone());
+        ui.pixel_art = true;
+        ui.layout();
+        let import = ui.area(Import).unwrap();
+        let refresh = ui.area(Refresh).unwrap();
+        assert_eq!(
+            (import.0, import.2, import.3),
+            (refresh.0, refresh.2, refresh.3)
+        );
+        for percent in [100, 125, 150, 200] {
+            let scale = percent as f32 / 100.;
+            assert_eq!(refresh.physical(scale).right, import.physical(scale).right);
+            for (suffix, hover, pressed, bg, fg) in [
+                ("", None, None, c.card, c.green),
+                ("-hover", Some(Refresh), None, c.mint, c.green),
+                (
+                    "-pressed",
+                    Some(Refresh),
+                    Some(Refresh),
+                    c.green,
+                    c.on_green,
+                ),
+            ] {
+                let name = format!("{mode}-{percent}{suffix}");
+                ui.hover = hover;
+                ui.pressed = pressed;
+                assert!(painter.render(&ui, scale, false));
+                export(&name, &painter);
+                let pixel = |x: f32, y: f32| {
+                    let i =
+                        (((y * scale) as i32 * painter.width + (x * scale) as i32) * 4) as usize;
+                    u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap())
+                };
+                // Centered badge and right-aligned dock caption catch any
+                // regression to a shared mutable GDI+ StringFormat.
+                let ink_in = |x1: i32, y1: i32, x2: i32, y2: i32, bg: u32| {
+                    (y1..y2).any(|y| {
+                        (x1..x2).any(|x| {
+                            pixel(x as f32, y as f32)
+                                .to_le_bytes()
+                                .iter()
+                                .zip(bg.to_le_bytes())
+                                .any(|(a, b)| a.abs_diff(b) > 38)
+                        })
+                    })
+                };
+                assert!(ink_in(691, 151, 712, 164, c.mint), "centered badge {name}");
+                assert!(
+                    ink_in(695, 396, 737, 411, c.card),
+                    "right dock label {name}"
+                );
+                assert_eq!(pixel(259., 460.), bg, "refresh background {name}");
+                assert_eq!(pixel(500., 555.), c.paper, "full render {name}");
+                for (x, y, color) in [
+                    (6.5, -6.5, fg),
+                    (3., -2.5, fg),
+                    (6.5, -2.5, fg),
+                    (6.5, 0., bg),
+                    (-6.5, 0., fg),
+                ] {
+                    let p = pixel(278. + x, 460.5 + y);
+                    assert!(
+                        p.to_le_bytes()
+                            .iter()
+                            .zip(color.to_le_bytes())
+                            .all(|(a, b)| a.abs_diff(b) <= 24),
+                        "clockwise arrow {name} at {x},{y}: {p:08x} expected {color:08x}"
+                    );
+                }
+            }
+        }
+        ui.hover = None;
+        ui.pressed = None;
+        ui.agents = true;
+        ui.layout();
+        assert!(painter.render(&ui, 1., false));
+        export(&format!("{mode}-agents"), &painter);
+        ui.drop_over = true;
+        assert!(painter.render(&ui, 1., true));
+        export(&format!("{mode}-drop"), &painter);
+    }
+}
+
+#[test]
+fn overlay_caption_uses_premultiplied_pixels_and_bounded_width() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let simple = caption("Preview  ·  Working", "", "working", scale).unwrap();
+        let full = caption(
+            "Preview  ·  Working",
+            &"Long status ".repeat(15),
+            "needs_approval",
+            scale,
+        )
+        .unwrap();
+        assert_eq!(simple.height, (31. * scale).ceil() as i32);
+        assert_eq!(full.height, (51. * scale).ceil() as i32);
+        assert!(simple.width > (75. * scale) as i32 && simple.width < full.width);
+        assert_eq!(full.width, (275. * scale) as i32);
+        for image in [&simple, &full] {
+            assert_eq!(image.pixels[3], 0);
+            assert!(image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3].iter().all(|v| *v <= p[3])));
+            assert!(image
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230));
+        }
+    }
+}
+
+struct Probe {
+    dashboard: Dashboard,
+    scale: f64,
+}
+
+impl Probe {
+    fn new() -> Self {
+        let dashboard = Dashboard::new(null_mut(), null_mut(), 0).unwrap();
+        dashboard.sync(example("System"));
+        let mut r = RECT::default();
+        unsafe {
+            assert_ne!(GetClientRect(dashboard.hwnd(), &mut r), 0);
+        }
+        Self {
+            dashboard,
+            scale: r.right as f64 / 784.,
+        }
+    }
+    fn click(&self, x: i32, y: i32) {
+        let physical = |v| (v as f64 * self.scale).round() as isize;
+        let at = physical(x) | (physical(y) << 16);
+        unsafe {
+            SendMessageW(self.dashboard.hwnd(), WM_LBUTTONDOWN, 1, at);
+            SendMessageW(self.dashboard.hwnd(), WM_LBUTTONUP, 0, at);
+        }
+    }
+    fn editor(&self) -> HWND {
+        unsafe { FindWindowExW(self.dashboard.hwnd(), null_mut(), null(), null()) }
+    }
+    fn edit(&self, n: Number, input: &str, key: u16) -> Vec<Action> {
+        let r = n.badge();
+        self.click(r.0 + r.2 / 2, r.1 + r.3 / 2);
+        let child = self.editor();
+        assert!(!child.is_null(), "{n:?}");
+        unsafe {
+            let len = GetWindowTextLengthW(child);
+            assert_eq!(SendMessageW(child, EM_GETSEL, 0, 0), (len as isize) << 16);
+            SendMessageW(child, EM_SETSEL, 0, -1);
+            for unit in input.encode_utf16() {
+                SendMessageW(child, WM_CHAR, unit as usize, 1);
+            }
+            if key == 0 {
+                self.click(387, 480);
+            } else {
+                SendMessageW(child, WM_KEYDOWN, key as usize, 1);
+            }
+        }
+        assert!(self.editor().is_null());
+        self.dashboard.take_actions()
+    }
+}
+
+#[test]
+fn links_use_the_current_windows_cursor_scheme() {
+    use super::window::system_cursor;
+    let mut ui = Ui::new();
+    ui.view = example("System");
+    let get = |id| unsafe { LoadCursorW(null_mut(), id) };
+    let link = get(IDC_HAND);
+    assert!(!link.is_null());
+    for agents in [false, true] {
+        ui.agents = agents;
+        ui.layout();
+        for hit in &ui.hits {
+            let r = hit.1;
+            let target = ui.at((r.0 + r.2 / 2, r.1 + r.3 / 2));
+            assert_eq!(target, Some(hit.0));
+            let expected = if matches!(target, Some(Track(_))) {
+                get(IDC_SIZEWE)
+            } else {
+                link
+            };
+            assert_eq!(system_cursor(target), expected, "{target:?}");
+        }
+        assert_eq!(system_cursor(ui.at((1, 1))), get(IDC_ARROW));
+    }
+}
+
+#[test]
+fn native_editor_mouse_tab_and_drop_messages() {
+    use Number::*;
+    let initialized = unsafe { OleInitialize(null()) >= 0 };
+    {
+        let probe = Probe::new();
+        let d = &probe.dashboard;
+        assert!(!d.is_open());
+        unsafe {
+            SendMessageW(d.hwnd(), WM_SIZE, SIZE_MINIMIZED as usize, 0);
+            SendMessageW(d.hwnd(), WM_SIZE, SIZE_RESTORED as usize, 0);
+        }
+        assert_eq!(d.take_actions(), vec![Action::Resume]);
+        let book = PetEntry::pip().open(120, true).unwrap();
+        d.preview(&book, 0, 0.);
+        for (x, mode) in [(390, "System"), (460, "Light"), (518, "Dark")] {
+            probe.click(x, 526);
+            assert_eq!(d.take_actions(), vec![Action::Theme(mode)]);
+            d.sync(example(mode));
+        }
+        assert_eq!(
+            probe.edit(Space, "999", VK_RETURN),
+            vec![Action::SetSpace(160)]
+        );
+        assert_eq!(probe.edit(Space, "73", 0), vec![Action::SetSpace(73)]);
+        assert_eq!(
+            probe.edit(Speed, "143", VK_TAB),
+            vec![Action::SetSpeed(143)]
+        );
+        unsafe {
+            SendMessageW(d.hwnd(), WM_KEYDOWN, VK_END as usize, 1);
+        }
+        assert_eq!(d.take_actions(), vec![Action::SetSpeed(200)]);
+        assert!(probe.edit(Speed, "89", VK_ESCAPE).is_empty());
+        assert!(probe.edit(Speed, "bad", VK_RETURN).is_empty());
+        probe.click(120, 520);
+        assert_eq!(
+            probe.edit(Delay, "2.375", VK_RETURN),
+            vec![Action::SetDelay(2375)]
+        );
+        assert_eq!(
+            probe.edit(Size, "116", VK_RETURN),
+            vec![Action::SetSize(116), Action::FinishResize]
+        );
+        probe.click(571, 241);
+        assert_eq!(d.take_actions(), vec![Action::SetSpeed(125)]);
+        probe.click(192, 178);
+        assert!(d.preview(&book, 16, 0.016));
+        for (x, y, expected) in [
+            (713, 104, Action::ToggleDodge),
+            (566, 439, Action::Dock(1)),
+            (305, 460, Action::Refresh),
+            (575, 32, Action::Toggle),
+            (70, 408, Action::BrowseFile),
+            (425, 32, Action::ReadLinks),
+            (715, 326, Action::ToggleApi),
+            (715, 105, Action::ToggleLabels),
+            (660, 156, Action::Connect(0)),
+            (450, 337, Action::CopyEndpoint),
+            (455, 408, Action::Signal("working")),
+            (500, 452, Action::MoreTools),
+        ] {
+            probe.click(x, y);
+            assert_eq!(d.take_actions(), vec![expected], "button at {x},{y}");
+        }
+        assert_eq!(
+            probe.edit(Port, "55317", VK_RETURN),
+            vec![Action::SetPort(55317)]
+        );
+        assert!(probe.edit(Port, "9999", VK_ESCAPE).is_empty());
+        let files: Vec<u16> = "C:\\Test 1\\pet.json\0C:\\Pépin.gif\0\0"
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let n = size_of::<DROPFILES>();
+            let memory = GlobalAlloc(GMEM_MOVEABLE, n + files.len() * 2);
+            let ptr = GlobalLock(memory).cast::<u8>();
+            ptr.cast::<DROPFILES>().write_unaligned(DROPFILES {
+                pFiles: n as u32,
+                fWide: 1,
+                ..Default::default()
+            });
+            ptr.add(n)
+                .cast::<u16>()
+                .copy_from_nonoverlapping(files.as_ptr(), files.len());
+            GlobalUnlock(memory);
+            SendMessageW(d.hwnd(), WM_DROPFILES, memory as usize, 0);
+        }
+        assert_eq!(
+            d.take_actions(),
+            vec![
+                Action::Import(r"C:\Test 1\pet.json".into()),
+                Action::Import(r"C:\Pépin.gif".into())
+            ]
+        );
+        // An open edit must commit when the host closes the panel even if
+        // the panel is no longer active or its visibility flag is false.
+        probe.click(313, 28);
+        probe.click(698, 214);
+        let editor = probe.editor();
+        assert!(!editor.is_null());
+        unsafe {
+            for unit in "158".encode_utf16() {
+                SendMessageW(editor, WM_CHAR, unit as usize, 1);
+            }
+        }
+        d.close();
+        assert!(probe.editor().is_null());
+        assert_eq!(d.take_actions(), vec![Action::SetSpeed(158)]);
+        probe.click(600, 525);
+        assert_eq!(d.take_actions(), vec![Action::Quit]);
+    }
+    if initialized {
+        unsafe {
+            OleUninitialize();
+        }
+    }
+}

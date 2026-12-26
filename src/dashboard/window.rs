@@ -1,0 +1,959 @@
+use super::{
+    controls::{Control, Control::*, Number, Ui, H, SAMPLES, SCENE, THEMES, W},
+    drop_target,
+    ink::{dimensions, Painter},
+    native::{Editor, Tooltip, BLUR, EDIT_KEY},
+    theme::{is_dark, Palette},
+    Action, View,
+};
+use crate::{
+    motion::{Motion, State},
+    sprites::{Book, Frame, Playback},
+};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    ptr::{null, null_mut},
+    rc::Rc,
+    sync::{
+        mpsc::{self, Receiver},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::{
+    core::w,
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND},
+            Gdi::*,
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            Controls::WM_MOUSELEAVE,
+            HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::*,
+            Shell::DragFinish,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+const CLASS: *const u16 = w!("Sidestep.Rust.Settings");
+const NOTICE: usize = 1;
+const THUMBNAIL: u32 = WM_APP + 47;
+
+struct Preview {
+    motion: Motion,
+    playback: Playback,
+    until: Option<Instant>,
+}
+
+impl Preview {
+    fn new() -> Self {
+        let mut motion = Motion::default();
+        motion.reset(192., 82., 302.);
+        Self {
+            motion,
+            playback: Playback::default(),
+            until: None,
+        }
+    }
+}
+
+type Thumb = (String, Option<Frame>);
+
+// Single UI thread. No mutable borrow of Ui is held across calls that can
+// synchronously reenter the window procedure (focus, capture, move, etc.).
+pub struct Panel {
+    hwnd: HWND,
+    wake: HWND,
+    wake_msg: u32,
+    actions: RefCell<Vec<Action>>,
+    scale: Cell<f32>,
+    minimized: Cell<bool>,
+    ui: RefCell<Ui>,
+    painter: RefCell<Painter>,
+    preview: RefCell<Preview>,
+    editor: RefCell<Option<Editor>>,
+    tooltip: Option<Tooltip>,
+    thumb: RefCell<Option<Receiver<Thumb>>>,
+    drops: Receiver<Vec<PathBuf>>,
+    registered: bool,
+}
+
+fn cursor() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        GetCursorPos(&mut p);
+    }
+    p
+}
+
+fn monitor(p: POINT, dpi: Option<u32>) -> (RECT, f32) {
+    unsafe {
+        let monitor = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info);
+        let a = info.rcWork;
+        let (mut x, mut y) = (96, 96);
+        if let Some(d) = dpi {
+            x = d;
+        } else {
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        }
+        let fit = ((a.right - a.left - 12) as f32 / W as f32)
+            .min((a.bottom - a.top - 12) as f32 / H as f32);
+        (a, (x as f32 / 96.).min(fit).clamp(0.6, 8.))
+    }
+}
+
+fn point(l: LPARAM) -> POINT {
+    POINT {
+        x: l as i16 as i32,
+        y: (l >> 16) as i16 as i32,
+    }
+}
+
+// Use Windows' shared cursor roles. IDC_HAND is Link Select in the active
+// pointer scheme, including animated packs and accessibility sizes. Never
+// copy, destroy or replace a system cursor. Reacquire it after a scheme change.
+pub(super) fn system_cursor(target: Option<Control>) -> HCURSOR {
+    let role = match target {
+        Some(Track(_)) => IDC_SIZEWE,
+        Some(_) => IDC_HAND,
+        None => IDC_ARROW,
+    };
+    unsafe { LoadCursorW(null_mut(), role) }
+}
+
+impl Panel {
+    pub fn new(icon: HICON, wake: HWND, wake_msg: u32) -> Result<Rc<Self>, String> {
+        let painter = Painter::new(icon)?;
+        let (area, scale) = monitor(cursor(), None);
+        let (width, height) = dimensions(scale);
+        unsafe {
+            let instance = GetModuleHandleW(null());
+            let class = WNDCLASSW {
+                style: CS_DROPSHADOW,
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance,
+                hIcon: icon,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            RegisterClassW(&class);
+            let hwnd = CreateWindowExW(
+                WS_EX_APPWINDOW,
+                CLASS,
+                w!("Sidestep"),
+                WS_POPUP | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+                area.left + (area.right - area.left - width) / 2,
+                area.top + (area.bottom - area.top - height) / 2,
+                width,
+                height,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            if hwnd.is_null() {
+                return Err(format!(
+                    "Could not open settings. {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let corners = DWMWCP_ROUND;
+            DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as _,
+                (&corners as *const i32).cast(),
+                size_of_val(&corners) as u32,
+            );
+            let (tx, drops) = mpsc::channel();
+            let registered = drop_target::register(hwnd, tx);
+            let panel = Rc::new(Self {
+                hwnd,
+                wake,
+                wake_msg,
+                actions: RefCell::default(),
+                scale: Cell::new(scale),
+                minimized: Cell::new(false),
+                ui: RefCell::new(Ui::new()),
+                painter: RefCell::new(painter),
+                preview: RefCell::new(Preview::new()),
+                editor: RefCell::default(),
+                tooltip: Some(Tooltip::new(hwnd)),
+                thumb: RefCell::default(),
+                drops,
+                registered,
+            });
+            panel.ui.borrow_mut().layout();
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&panel) as isize);
+            Ok(panel)
+        }
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    pub fn is_open(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd) != 0 && IsIconic(self.hwnd) == 0 }
+    }
+
+    pub fn show(&self) {
+        unsafe {
+            ShowWindow(
+                self.hwnd,
+                if IsIconic(self.hwnd) != 0 {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
+            // A launcher may have specified SW_HIDE for the first ShowWindow.
+            if !self.is_open() {
+                ShowWindow(self.hwnd, SW_SHOW);
+            }
+            SetForegroundWindow(self.hwnd);
+            if self.editor.borrow().is_none() {
+                SetFocus(self.hwnd);
+            }
+        }
+        self.request_thumb();
+        self.invalidate();
+    }
+
+    pub fn close(&self) {
+        self.finish_edit(true);
+        if unsafe { IsWindowVisible(self.hwnd) } != 0 {
+            unsafe {
+                ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.emit(Action::Closed);
+        }
+    }
+
+    pub fn take_actions(&self) -> Vec<Action> {
+        self.actions.take()
+    }
+
+    fn emit(&self, action: Action) {
+        let mut pending = self.actions.borrow_mut();
+        pending.push(action);
+        if pending.len() == 1 && !self.wake.is_null() {
+            unsafe {
+                PostMessageW(self.wake, self.wake_msg, 0, 0);
+            }
+        }
+    }
+
+    fn invalidate(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, null(), 0);
+        }
+    }
+
+    fn invalidate_scene(&self) {
+        unsafe {
+            InvalidateRect(self.hwnd, &SCENE.physical(self.scale.get()), 0);
+        }
+    }
+
+    pub fn notify(&self, text: &str, warning: bool) {
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.warning = warning;
+            ui.notice = text.replace(['\r', '\n'], " ");
+            ui.layout();
+        }
+        unsafe {
+            if text.is_empty() {
+                KillTimer(self.hwnd, NOTICE);
+            } else {
+                SetTimer(self.hwnd, NOTICE, if warning { 8000 } else { 3400 }, None);
+            }
+        }
+        self.invalidate();
+    }
+
+    fn theme(&self) {
+        let colors = Palette::new(is_dark(&self.ui.borrow().view.theme));
+        self.ui.borrow_mut().colors = colors;
+        if let Some(tip) = &self.tooltip {
+            tip.style(colors);
+        }
+        if let Some(hwnd) = self.editor_hwnd() {
+            unsafe {
+                InvalidateRect(hwnd, null(), 1);
+            }
+        }
+        self.invalidate();
+    }
+
+    pub fn sync(&self, view: View) {
+        let restyle;
+        {
+            let mut ui = self.ui.borrow_mut();
+            restyle = view.theme != ui.view.theme;
+            let selected = view.selected != ui.view.selected;
+            let list = ui
+                .view
+                .pets
+                .iter()
+                .map(|p| &p.id)
+                .ne(view.pets.iter().map(|p| &p.id));
+            ui.view = view;
+            if selected {
+                ui.idle = None;
+                ui.current = None;
+            }
+            if list {
+                ui.thumbs.clear();
+                self.thumb.take();
+            }
+            if selected || list {
+                ui.reveal_selected();
+            }
+            ui.layout();
+        }
+        if restyle {
+            self.theme();
+        }
+        if self.is_open() {
+            self.request_thumb();
+        }
+        self.invalidate();
+    }
+
+    fn scroll(&self, amount: i32) {
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.scroll = ui.scroll.saturating_add_signed(amount as isize);
+            ui.layout();
+        }
+        self.request_thumb();
+        self.invalidate();
+    }
+
+    // Decode one visible, unselected pet at a time. Rapidly scrolling through
+    // a large library never launches a thread per entry or queues stale work.
+    fn request_thumb(&self) {
+        if self.thumb.borrow().is_some() {
+            return;
+        }
+        let next = {
+            let ui = self.ui.borrow();
+            ui.view
+                .pets
+                .iter()
+                .skip(ui.scroll)
+                .take(2)
+                .find(|p| p.id != ui.view.selected && !ui.thumbs.contains_key(&p.id))
+                .cloned()
+        };
+        let Some(pet) = next else { return };
+        let (tx, rx) = mpsc::channel();
+        let hwnd = self.hwnd as usize;
+        let id = pet.id.clone();
+        if std::thread::Builder::new()
+            .name("Pet thumbnail".into())
+            .spawn(move || {
+                let frame = pet.thumbnail().ok();
+                if tx.send((pet.id, frame)).is_ok() {
+                    unsafe {
+                        PostMessageW(hwnd as HWND, THUMBNAIL, 0, 0);
+                    }
+                }
+            })
+            .is_ok()
+        {
+            self.thumb.replace(Some(rx));
+        } else {
+            self.ui.borrow_mut().thumbs.insert(id, None);
+        }
+    }
+
+    fn accept_thumb(&self) {
+        let Some(rx) = self.thumb.take() else { return };
+        match rx.try_recv() {
+            Ok((id, frame)) => {
+                self.ui.borrow_mut().thumbs.insert(id, frame);
+                self.invalidate();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.thumb.replace(Some(rx));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return,
+        }
+        self.request_thumb();
+    }
+
+    pub fn preview(&self, book: &Book, now: u64, dt: f64) -> bool {
+        if unsafe { IsIconic(self.hwnd) } != 0 {
+            return false;
+        }
+        let mut at = cursor();
+        let inside = unsafe {
+            ScreenToClient(self.hwnd, &mut at) != 0 && GetForegroundWindow() == self.hwnd
+        };
+        let mouse = self.map(at);
+        let mut ui = self.ui.borrow_mut();
+        let mut demo = self.preview.borrow_mut();
+        if ui.view.dodge {
+            let (x, y) = if demo.until.is_some_and(|end| Instant::now() < end) {
+                (185., 0.)
+            } else if inside && SCENE.contains(mouse) {
+                (mouse.0 as f64, (mouse.1 - 178) as f64)
+            } else {
+                (-500., 500.)
+            };
+            demo.motion.step(
+                dt,
+                x,
+                y,
+                37.,
+                45.,
+                (ui.view.space as f64 * 0.36).min(32.),
+                ui.view.delay as f64 / 1000.,
+                ui.view.speed,
+            );
+        } else if demo.motion.state != State::Home {
+            demo.motion.reset(192., 82., 302.);
+        }
+        let key = match demo.motion.direction {
+            1 => "right",
+            -1 => "left",
+            _ if ui.view.animation.is_empty() => "idle",
+            _ => &ui.view.animation,
+        };
+        let frame = demo.playback.at(book, key, now);
+        let center = demo.motion.x.round_ties_even() as i32;
+        let new_book = ui
+            .idle
+            .as_ref()
+            .is_none_or(|f| !Arc::ptr_eq(&f.pixels, &book.idle().pixels));
+        let changed = ui
+            .current
+            .as_ref()
+            .is_none_or(|f| !Arc::ptr_eq(&f.pixels, &frame.pixels));
+        if new_book {
+            ui.idle = Some(book.idle().clone());
+            ui.pixel_art = book.pixel_art;
+            self.invalidate();
+        }
+        if changed || center != ui.center {
+            ui.current = Some(frame.clone());
+            ui.center = center;
+            self.invalidate_scene();
+        }
+        demo.motion.direction != 0 || ui.pressed.is_some()
+    }
+
+    fn map(&self, p: POINT) -> (i32, i32) {
+        let scale = self.scale.get();
+        ((p.x as f32 / scale) as i32, (p.y as f32 / scale) as i32)
+    }
+
+    fn screen(&self, x: i32, y: i32) -> (i32, i32) {
+        let scale = self.scale.get();
+        let mut p = POINT {
+            x: (x as f32 * scale) as i32,
+            y: (y as f32 * scale) as i32,
+        };
+        unsafe {
+            ClientToScreen(self.hwnd, &mut p);
+        }
+        (p.x, p.y)
+    }
+
+    fn relocate(&self, p: POINT, dpi: Option<u32>) {
+        let (area, scale) = monitor(p, dpi);
+        self.scale.set(scale);
+        let (w, h) = dimensions(scale);
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                null_mut(),
+                p.x.min(area.right - w).max(area.left),
+                p.y.min(area.bottom - h).max(area.top),
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        let editing = self.ui.borrow().editing;
+        if let (Some(editor), Some(n)) = (self.editor.borrow().as_ref(), editing) {
+            editor.layout(n.badge(), scale);
+        }
+        self.invalidate();
+    }
+
+    fn paint(&self, dc: HDC, dirty: Option<RECT>) {
+        let scale = self.scale.get();
+        let scene = SCENE.physical(scale);
+        let partial = dirty.is_some_and(|r| {
+            r.left >= scene.left
+                && r.top >= scene.top
+                && r.right <= scene.right
+                && r.bottom <= scene.bottom
+        });
+        let (Ok(mut painter), Ok(ui)) = (self.painter.try_borrow_mut(), self.ui.try_borrow())
+        else {
+            return;
+        };
+        if painter.render(&ui, scale, partial) {
+            painter.present(dc);
+        }
+    }
+
+    fn editor_hwnd(&self) -> Option<HWND> {
+        self.editor.borrow().as_ref().map(|e| e.hwnd)
+    }
+
+    fn begin_edit(&self, n: Number) {
+        self.finish_edit(true);
+        let value = {
+            let ui = self.ui.borrow();
+            n.display(n.value(&ui.view), ui.separator)
+        };
+        let Some(editor) = Editor::new(self.hwnd, &value, n.badge(), self.scale.get()) else {
+            self.notify("Could not open the value editor.", true);
+            return;
+        };
+        let hwnd = editor.hwnd;
+        self.editor.replace(Some(editor));
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.editing = Some(n);
+            ui.focus = Some(Badge(n));
+        }
+        Editor::show(hwnd);
+        self.invalidate();
+    }
+
+    fn finish_edit(&self, apply: bool) {
+        let Some(editor) = self.editor.take() else {
+            return;
+        };
+        let number = self.ui.borrow_mut().editing.take();
+        let text = editor.text();
+        drop(editor);
+        if let (true, Some(n)) = (apply, number) {
+            let sep = self.ui.borrow().separator;
+            if let Some(value) = n.parse(&text, sep) {
+                self.set_number(n, value, true);
+            } else {
+                self.notify(
+                    &format!(
+                        "Enter a number from {}. The previous value was kept.",
+                        n.range(sep)
+                    ),
+                    true,
+                );
+            }
+        }
+        self.invalidate();
+    }
+
+    fn set_number(&self, n: Number, value: i32, finish: bool) {
+        let changed = {
+            let mut ui = self.ui.borrow_mut();
+            let changed = n.value(&ui.view) != value;
+            // Keep the next input and paint in sync even if a burst of mouse
+            // messages arrives before the host drains its pending actions.
+            match n {
+                Number::Space => ui.view.space = value,
+                Number::Speed => ui.view.speed = value,
+                Number::Delay => ui.view.delay = value,
+                Number::Size => ui.view.size = value,
+                Number::Port => {} // Host must bind successfully before showing the new port.
+            }
+            changed
+        };
+        if changed {
+            self.emit(n.action(value));
+            self.invalidate();
+        }
+        if finish && n == Number::Size {
+            self.emit(Action::FinishResize);
+        }
+    }
+
+    fn activate(&self, item: Control) {
+        match item {
+            Tab(agents) => {
+                {
+                    let mut ui = self.ui.borrow_mut();
+                    ui.agents = agents;
+                    ui.layout();
+                }
+                self.notify("", false);
+                if agents {
+                    self.emit(Action::ReadLinks);
+                }
+            }
+            Minimize => unsafe {
+                ShowWindow(self.hwnd, SW_MINIMIZE);
+            },
+            Close | Done => self.close(),
+            Scene => {
+                if self.ui.borrow().view.dodge {
+                    let mut demo = self.preview.borrow_mut();
+                    demo.motion.reset(192., 82., 302.);
+                    demo.until = Some(Instant::now() + Duration::from_millis(450));
+                }
+            }
+            Previous => self.scroll(-1),
+            Next => self.scroll(1),
+            Visible => self.emit(Action::Toggle),
+            Import => {
+                let (x, y) = self.screen(225, 317);
+                self.emit(Action::ImportMenu(x, y));
+            }
+            Entry(i) | Manage(i) => {
+                let ui = self.ui.borrow();
+                if let Some(pet) = ui.view.pets.get(i) {
+                    if item == Entry(i) {
+                        self.emit(Action::Select(pet.id.clone()));
+                    } else if let Some(row) = ui.area(Entry(i)) {
+                        let (x, y) = self.screen(280, row.1 + 42);
+                        self.emit(Action::PetMenu(pet.id.clone(), x, y));
+                    }
+                }
+            }
+            Drop => self.emit(Action::BrowseFile),
+            Petdex => self.emit(Action::Petdex),
+            Refresh => {
+                self.thumb.take();
+                self.ui.borrow_mut().thumbs.clear();
+                self.emit(Action::Refresh);
+            }
+            Dodge => self.emit(Action::ToggleDodge),
+            Badge(n) => self.begin_edit(n),
+            Track(_) => {}
+            Dock(d) => self.emit(Action::Dock(d)),
+            Labels => self.emit(Action::ToggleLabels),
+            Connect(i) => self.emit(Action::Connect(i)),
+            Endpoint => self.emit(Action::CopyEndpoint),
+            Api => self.emit(Action::ToggleApi),
+            Sample(i) => self.emit(Action::Signal(SAMPLES[i])),
+            Other => self.emit(Action::MoreTools),
+            Notice => self.notify("", false),
+            Theme(i) => self.emit(Action::Theme(THEMES[i])),
+            Quit => self.emit(Action::Quit),
+        }
+    }
+
+    fn keyboard(&self, key: u16) -> bool {
+        if key == VK_ESCAPE {
+            self.close();
+            return true;
+        }
+        if key == VK_O && unsafe { GetKeyState(VK_CONTROL.into()) } < 0 {
+            self.emit(Action::BrowseFile);
+            return true;
+        }
+        if key == VK_TAB {
+            let backwards = unsafe { GetKeyState(VK_SHIFT.into()) } < 0;
+            self.ui.borrow_mut().tab(backwards);
+            self.invalidate();
+            return true;
+        }
+        let focus = self.ui.borrow().focus;
+        let Some(id) = focus else { return false };
+        if self.ui.borrow().area(id).is_none() {
+            return false;
+        }
+        if let Track(n) = id {
+            let (_, _, lo, hi, step, _) = n.spec();
+            let value = n.value(&self.ui.borrow().view);
+            let target = match key {
+                VK_LEFT => n.snap((value - step) as f32),
+                VK_RIGHT => n.snap((value + step) as f32),
+                VK_HOME => lo,
+                VK_END => hi,
+                _ => return false,
+            };
+            self.set_number(n, target, true);
+            return true;
+        }
+        if matches!(key, VK_RETURN | VK_SPACE) {
+            self.activate(id);
+            return true;
+        }
+        false
+    }
+
+    fn wheel(&self, w: WPARAM, l: LPARAM) {
+        self.finish_edit(true);
+        let mut physical = point(l);
+        unsafe {
+            ScreenToClient(self.hwnd, &mut physical);
+        }
+        let p = self.map(physical);
+        let direction = ((w >> 16) as i16).signum() as i32;
+        if p.0 < 365 && (272..490).contains(&p.1) {
+            self.scroll(-direction);
+        } else {
+            let target = self.ui.borrow().at(p);
+            if let Some(Track(n)) = target {
+                let v = n.value(&self.ui.borrow().view) + direction * n.spec().4;
+                self.set_number(n, n.snap(v as f32), true);
+            }
+        }
+    }
+
+    fn mouse_down(&self, p: (i32, i32)) {
+        self.finish_edit(true);
+        unsafe {
+            SetFocus(self.hwnd);
+        }
+        let target = {
+            let mut ui = self.ui.borrow_mut();
+            ui.focus = None;
+            ui.pressed = ui.at(p);
+            ui.pressed
+        };
+        self.invalidate();
+        if target.is_none() {
+            if p.1 < 62 {
+                unsafe {
+                    ReleaseCapture();
+                    SendMessageW(self.hwnd, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                }
+            }
+            return;
+        }
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        if let Some(Track(n)) = target {
+            self.set_number(n, n.value_at(p.0), false);
+        }
+    }
+
+    fn mouse_up(&self, p: (i32, i32)) {
+        let Some(id) = self.ui.borrow_mut().pressed.take() else {
+            return;
+        };
+        unsafe {
+            ReleaseCapture();
+        }
+        self.invalidate();
+        if let Track(n) = id {
+            self.set_number(n, n.value_at(p.0), true);
+        } else if self.ui.borrow().area(id).is_some_and(|r| r.contains(p)) {
+            self.activate(id);
+        }
+    }
+
+    fn hover(&self, at: Option<(i32, i32)>) {
+        let pressed = self.ui.borrow().pressed;
+        if let Some(Track(n)) = pressed {
+            if let Some((x, _)) = at {
+                self.set_number(n, n.value_at(x), false);
+            }
+            return;
+        }
+        let target = at.and_then(|p| self.ui.borrow().at(p));
+        let text = {
+            let mut ui = self.ui.borrow_mut();
+            if ui.hover == target {
+                return;
+            }
+            ui.hover = target;
+            ui.tip(target)
+        };
+        if let Some(tip) = &self.tooltip {
+            tip.set(&text);
+        }
+        // WM_MOUSELEAVE may already belong to the inline EDIT control or a
+        // different window. Leave its cursor alone.
+        if at.is_some() {
+            self.set_cursor(target);
+        }
+        self.invalidate();
+    }
+
+    fn set_cursor(&self, target: Option<Control>) {
+        let pressed = self.ui.borrow().pressed;
+        let role = if matches!(pressed, Some(Track(_))) {
+            pressed
+        } else {
+            target
+        };
+        let handle = system_cursor(role);
+        if !handle.is_null() {
+            unsafe {
+                SetCursor(handle);
+            }
+        }
+    }
+
+    // WM_SETCURSOR can arrive before WM_MOUSEMOVE or with a stationary
+    // pointer after a layout change. Hit-test the current client position.
+    fn pointer_target(&self) -> Option<Option<Control>> {
+        let mut p = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut p) == 0
+                || WindowFromPoint(p) != self.hwnd
+                || ScreenToClient(self.hwnd, &mut p) == 0
+            {
+                return None;
+            }
+        }
+        Some(self.ui.borrow().at(self.map(p)))
+    }
+
+    fn drop_files(&self, paths: Vec<PathBuf>) {
+        self.finish_edit(true);
+        for path in paths {
+            self.emit(Action::Import(path));
+        }
+    }
+
+    unsafe fn message(&self, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        match msg {
+            WM_CLOSE => self.close(),
+            WM_SIZE => {
+                let minimized = w == SIZE_MINIMIZED as usize;
+                if self.minimized.replace(minimized) && !minimized {
+                    self.request_thumb();
+                    self.invalidate();
+                    self.emit(Action::Resume);
+                }
+                return DefWindowProcW(self.hwnd, msg, w, l);
+            }
+            WM_ERASEBKGND => return 1,
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(self.hwnd, &mut ps);
+                self.paint(dc, Some(ps.rcPaint));
+                EndPaint(self.hwnd, &ps);
+            }
+            WM_PRINTCLIENT if w != 0 => self.paint(w as HDC, None),
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                self.theme();
+                if let Some(target) = self.pointer_target() {
+                    self.set_cursor(target);
+                }
+            }
+            WM_DPICHANGED if l != 0 => {
+                let rect = &*(l as *const RECT);
+                self.relocate(
+                    POINT {
+                        x: rect.left,
+                        y: rect.top,
+                    },
+                    Some((w & 0xffff) as u32),
+                );
+            }
+            WM_DISPLAYCHANGE if IsIconic(self.hwnd) == 0 => {
+                let mut r = RECT::default();
+                GetWindowRect(self.hwnd, &mut r);
+                self.relocate(
+                    POINT {
+                        x: r.left,
+                        y: r.top,
+                    },
+                    None,
+                );
+            }
+            WM_TIMER if w == NOTICE => self.notify("", false),
+            WM_KEYDOWN if self.keyboard(w as u16) => {}
+            WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
+                self.finish_edit(true);
+                return DefWindowProcW(self.hwnd, msg, w, l);
+            }
+            WM_CTLCOLOREDIT => return Editor::style(w as HDC, self.ui.borrow().colors),
+            EDIT_KEY if self.editor_hwnd() == Some(l as HWND) => {
+                self.finish_edit(w as u16 != VK_ESCAPE);
+                SetFocus(self.hwnd);
+                if w as u16 == VK_TAB {
+                    self.keyboard(VK_TAB);
+                }
+            }
+            BLUR if self.editor_hwnd() == Some(l as HWND) && GetFocus() != l as HWND => {
+                self.finish_edit(true)
+            }
+            WM_SETCURSOR if l as u16 as u32 == HTCLIENT && w == self.hwnd as usize => {
+                let target = self
+                    .pointer_target()
+                    .unwrap_or_else(|| self.ui.borrow().hover);
+                self.set_cursor(target);
+                return 1;
+            }
+            WM_MOUSEMOVE => {
+                TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.hwnd,
+                    dwHoverTime: 0,
+                });
+                self.hover(Some(self.map(point(l))));
+            }
+            WM_MOUSELEAVE => self.hover(None),
+            WM_MOUSEWHEEL => self.wheel(w, l),
+            WM_LBUTTONDOWN => self.mouse_down(self.map(point(l))),
+            WM_LBUTTONUP => self.mouse_up(self.map(point(l))),
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                let active = self.ui.borrow_mut().pressed.take();
+                if active == Some(Track(Number::Size)) {
+                    self.emit(Action::FinishResize);
+                }
+                if active.is_some() {
+                    self.invalidate();
+                }
+                return DefWindowProcW(self.hwnd, msg, w, l);
+            }
+            WM_DROPFILES => {
+                let paths = drop_target::names(w as _);
+                DragFinish(w as _);
+                self.drop_files(paths);
+            }
+            drop_target::FEEDBACK => {
+                self.ui.borrow_mut().drop_over = w != 0;
+                self.invalidate();
+            }
+            drop_target::RECEIVED => {
+                while let Ok(paths) = self.drops.try_recv() {
+                    self.drop_files(paths);
+                }
+            }
+            THUMBNAIL => self.accept_thumb(),
+            _ => return DefWindowProcW(self.hwnd, msg, w, l),
+        }
+        0
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // The pointer is installed only after creation and cleared before
+    // destruction. Hold a temporary strong reference across nested modal loops.
+    let panel = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Panel;
+    if panel.is_null() {
+        return DefWindowProcW(hwnd, msg, w, l);
+    }
+    Rc::increment_strong_count(panel);
+    let this = Rc::from_raw(panel);
+    this.message(msg, w, l)
+}
+
+impl std::ops::Drop for Panel {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            drop_target::unregister(self.hwnd, self.registered);
+            self.editor.take();
+            self.tooltip.take();
+            DestroyWindow(self.hwnd);
+        }
+    }
+}

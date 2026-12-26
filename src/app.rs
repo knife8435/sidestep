@@ -1,0 +1,946 @@
+//! UI-thread coordinator. Workers communicate through separate typed queues.
+//! Native commands are queued. A nested Windows menu or dialog pump can still
+//! advance the pet while the main loop is suspended (see modal.rs).
+mod modal;
+pub(crate) use modal::during_modal;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    activity::{self, Activity, Board, Event, AGENTS},
+    config::{Preferences, Save},
+    dashboard::{self, Action, Dashboard, View},
+    dialogs,
+    feed::{self, Feed},
+    hooks,
+    layer::Layer,
+    menu::{self, Command, Tray},
+    native::{self, Notice, Window},
+    position::{Monitor, Placement},
+    sprites::{Book, Frame, Library, Playback},
+    update::Updater,
+};
+use std::{
+    collections::VecDeque,
+    env, io,
+    path::{Path, PathBuf},
+    ptr::null_mut,
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, POINT},
+    UI::WindowsAndMessaging::{HICON, MB_ICONWARNING, MB_OK},
+};
+
+struct Drag {
+    dx: i32,
+    dy: i32,
+}
+impl Drag {
+    fn target(&self, p: POINT) -> POINT {
+        POINT {
+            x: p.x + self.dx,
+            y: p.y + self.dy,
+        }
+    }
+}
+
+pub struct App {
+    root: PathBuf,
+    options: Preferences,
+    save: Save,
+    library: Library,
+    book: Book,
+    playback: Playback,
+    position: Placement,
+    pet: Layer,
+    label: Option<Layer>,
+    caption: Option<Frame>,
+    visible: bool,
+    drag: Option<Drag>,
+    was_modifier: bool,
+    pause_until: u64,
+    welcome: u64,
+    clock: Instant,
+    last: u64,
+    interval: u32,
+    board: Board,
+    current: Option<Activity>,
+    feed: Option<Feed>,
+    links: [bool; 3],
+    panel: Option<Dashboard>,
+    failure: Option<String>,
+    updates: Updater,
+    tray: Tray,
+    icon: HICON,
+    dialogs: VecDeque<modal::Dialog>,
+    // Drop the receiver last so no other resource loses its target during teardown.
+    receiver: Window,
+    exiting: bool,
+}
+impl App {
+    pub fn new(root: PathBuf) -> Result<Self, String> {
+        let receiver = Window::receiver()?;
+        let mut options = Preferences::load(&root);
+        let library = Library::new(&root);
+        let area = Monitor::selected(&options.primary.screen);
+        let mut failure = None;
+        let entry = library
+            .entry(&options.primary.pet)
+            .unwrap_or(&library.pets[0]);
+        let style = options.primary.style(&entry.id);
+        let book = match entry.open(area.decode(style.size()), style.crisp) {
+            Ok(book) => {
+                options.primary.pet = entry.id.clone();
+                book
+            }
+            Err(e) => {
+                failure = Some(format!("Your last pack could not be opened. {e}"));
+                options.primary.pet = "pip".into();
+                let style = options.primary.style("pip");
+                library.pets[0].open(area.decode(style.size()), style.crisp)?
+            }
+        };
+        options.primary.remember();
+        let position = Placement::new(area, &options.primary);
+        let pet = Layer::new("Sidestep companion")?;
+        let icon = native::icon();
+        if icon.is_null() {
+            return Err("Could not load Pip’s tray icon.".into());
+        }
+        let tray = Tray::new(receiver.0, icon);
+        let updates = Updater::new(&options.update_url, &root, receiver.0, native::UPDATE);
+        let mut host = Self {
+            root,
+            options,
+            save: Save::default(),
+            library,
+            book,
+            playback: Playback::default(),
+            position,
+            pet,
+            label: None,
+            caption: None,
+            visible: true,
+            drag: None,
+            was_modifier: false,
+            pause_until: 0,
+            welcome: 730,
+            clock: Instant::now(),
+            last: 0,
+            interval: 0,
+            board: Board::default(),
+            current: None,
+            feed: None,
+            links: [false; 3],
+            panel: None,
+            failure,
+            updates,
+            tray,
+            icon,
+            dialogs: VecDeque::new(),
+            receiver,
+            exiting: false,
+        };
+        if host.options.local_api {
+            host.bind(host.options.local_api_port);
+        }
+        host.tick()?;
+        if let Some(t) = host
+            .updates
+            .startup(host.options.auto_update, host.options.last_update_check_utc)
+        {
+            host.options.last_update_check_utc = t;
+            host.changed();
+        }
+        Ok(host)
+    }
+    fn time(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+    fn set_interval(&mut self, ms: u32) {
+        if self.interval != ms {
+            self.receiver.timer(ms);
+            self.interval = ms;
+        }
+    }
+    fn wake(&mut self) {
+        if self.exiting {
+            return;
+        }
+        if self.interval == 0 {
+            self.last = self.time();
+        }
+        self.set_interval(15);
+    }
+    fn flush(&mut self) {
+        if let Some((text, error)) = self.save.flush(&self.options, &self.root, self.time()) {
+            if !error
+                && self
+                    .failure
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Could not save preferences"))
+            {
+                self.failure = None;
+            }
+            self.notify(text, error);
+        }
+    }
+    fn changed(&mut self) {
+        self.save.changed(self.time());
+        self.sync();
+        self.wake();
+    }
+    fn notify(&mut self, text: &str, error: bool) {
+        if let Some(d) = &self.panel {
+            d.notify(text, error);
+        } else if error {
+            self.failure = Some(text.into());
+        }
+    }
+    fn owner(&self) -> HWND {
+        self.panel.as_ref().map_or(null_mut(), Dashboard::hwnd)
+    }
+    fn sync(&self) {
+        let Some(d) = &self.panel else { return };
+        let p = &self.options.primary;
+        let a = self.current.as_ref();
+        d.sync(View {
+            pets: self.library.pets.clone(),
+            selected: p.pet.clone(),
+            visible: self.visible,
+            dodge: p.dodge,
+            space: p.space,
+            speed: p.dodge_speed,
+            delay: p.grace_ms,
+            size: p.size(),
+            dock: p.dock,
+            theme: self.options.theme.clone(),
+            labels: self.options.show_activity,
+            listening: self.feed.is_some(),
+            port: self.options.local_api_port,
+            linked: self.links,
+            state: a.map_or("", |a| a.event.state.id).into(),
+            label: a.map_or("", |a| a.label.as_str()).into(),
+            animation: a.map_or("idle", |a| a.event.state.clip).into(),
+        });
+    }
+    pub fn show(&mut self) {
+        if self.exiting {
+            return;
+        }
+        if self.panel.is_none() {
+            match Dashboard::new(self.icon, self.receiver.0, native::UI) {
+                Ok(d) => self.panel = Some(d),
+                Err(e) => {
+                    self.dialog(
+                        move || {
+                            dialogs::message(null_mut(), "Sidestep", &e, MB_OK | MB_ICONWARNING)
+                        },
+                        |_, _| {},
+                    );
+                    return;
+                }
+            }
+        }
+        self.sync();
+        if let Some(d) = &self.panel {
+            d.preview(&self.book, self.time(), 0.001);
+            d.show();
+            if let Some(text) = self.failure.take() {
+                d.notify(&text, true);
+            }
+        }
+        self.wake();
+    }
+    fn drain_panel(&mut self) {
+        let Some(panel) = &self.panel else { return };
+        for action in panel.take_actions() {
+            self.action(action);
+        }
+    }
+    fn quit(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.exiting = true;
+        self.set_interval(0);
+        if let Some(d) = &self.panel {
+            d.close();
+            self.drain_panel();
+        }
+        self.feed = None;
+        self.flush();
+    }
+
+    fn anchor(&mut self) {
+        let p = &self.options.primary;
+        self.position = Placement::new(Monitor::selected(&p.screen), p);
+        self.clear_caption();
+    }
+    fn open(&self, id: &str) -> Result<Book, String> {
+        let entry = self.library.entry(id).ok_or("This pet is missing.")?;
+        let style = self.options.primary.style(id);
+        entry.open(self.position.area.decode(style.size()), style.crisp)
+    }
+    fn replace(&mut self, id: String, book: Book, greet: bool) {
+        let switching = self.options.primary.pet != id;
+        self.options.primary.pet = id;
+        self.options.primary.remember();
+        self.book = book;
+        if switching {
+            self.anchor();
+        }
+        if greet {
+            self.welcome = self.time() + 730;
+        }
+        self.changed();
+    }
+    fn finish_resize(&mut self) {
+        let p = &self.options.primary;
+        if self.book.side == self.position.area.decode(p.size()) {
+            return;
+        }
+        match self.open(&p.pet) {
+            Ok(book) => self.replace(p.pet.clone(), book, false),
+            Err(e) => self.notify(&e, true),
+        }
+    }
+    fn select(&mut self, id: String) {
+        if id == self.options.primary.pet {
+            return;
+        }
+        match self.open(&id) {
+            Ok(book) => self.replace(id, book, true),
+            Err(e) => self.notify(&format!("Cannot open this pet. {e}"), true),
+        }
+    }
+    pub fn import(&mut self, path: &Path) {
+        match self.library.import(path, self.position.area.decode(112)) {
+            Ok((entry, book)) => {
+                self.replace(entry.id, book, true);
+                self.notify(&format!("Added {} to your pets.", entry.name), false);
+            }
+            Err(e) => self.notify(&format!("Import failed. {e}"), true),
+        }
+    }
+    fn refresh(&mut self) {
+        self.library.refresh();
+        let selected = self.options.primary.pet.clone();
+        let missing = self.library.entry(&selected).is_none();
+        let selected = if missing { "pip".into() } else { selected };
+        match self.open(&selected) {
+            Ok(book) => {
+                self.replace(selected, book, false);
+                if missing {
+                    self.notify("The selected pet is missing. Using Pip.", true);
+                } else {
+                    self.notify("Refreshed your pet library.", false);
+                }
+            }
+            Err(e) => {
+                if let Ok(book) = self.open("pip") {
+                    self.replace("pip".into(), book, false);
+                }
+                self.notify(&format!("Could not reload this pet. Using Pip. {e}"), true);
+            }
+        }
+    }
+    fn confirm_remove(&mut self, id: String) {
+        let Some(entry) = self.library.entry(&id).filter(|p| p.managed) else {
+            return;
+        };
+        let name = entry.name.clone();
+        let owner = self.owner();
+        let prompt=format!("Remove {name} from your library?\r\n\r\nOnly Sidestep’s copy moves to the removed folder. The original stays in place.");
+        self.dialog(
+            move || dialogs::confirm(owner, "Remove imported pet", &prompt),
+            move |app, yes| {
+                if yes {
+                    app.remove(&id, &name)
+                }
+            },
+        );
+    }
+    fn remove(&mut self, id: &str, name: &str) {
+        if self.options.primary.pet == id {
+            self.select("pip".into());
+            if self.options.primary.pet == id {
+                return;
+            }
+        }
+        match self.library.remove(id) {
+            Ok(()) => {
+                self.sync();
+                self.notify(&format!("Removed {name} from the library."), false);
+            }
+            Err(e) => self.notify(&e, true),
+        }
+    }
+    fn toggle(&mut self) {
+        self.visible = !self.visible;
+        if self.visible {
+            self.anchor();
+            self.welcome = self.time() + 650;
+        } else {
+            self.drag = None;
+            self.pet.hide();
+            self.clear_caption();
+        }
+        self.sync();
+        self.wake();
+    }
+    fn dock(&mut self, index: i32) {
+        self.options.primary.dock = index;
+        self.anchor();
+        self.finish_resize();
+        self.changed();
+    }
+    fn grab(&mut self, p: POINT) {
+        if !self.visible {
+            return;
+        }
+        let center = self.position.point();
+        self.drag = Some(Drag {
+            dx: center.x - p.x,
+            dy: center.y - p.y,
+        });
+        self.wake();
+    }
+    fn release(&mut self, p: Option<POINT>) {
+        let Some(drag) = self.drag.take() else { return };
+        self.pet.release();
+        if let Some(point) = p {
+            let dest = drag.target(point);
+            let area = Monitor::at(dest);
+            area.save_drop(&mut self.options.primary, dest);
+            self.position = Placement::new(area, &self.options.primary);
+            self.clear_caption();
+            self.finish_resize();
+            self.pause_until = self.time() + 700;
+            self.changed();
+        }
+    }
+
+    fn bind(&mut self, port: u16) -> bool {
+        match Feed::open(port, self.receiver.0, native::FEED) {
+            Ok(next) => {
+                self.feed = Some(next);
+                self.options.local_api = true;
+                self.options.local_api_port = port;
+                true
+            }
+            Err(error) => {
+                self.options.local_api = self.feed.is_some();
+                let reason = if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) {
+                    "is already in use"
+                } else {
+                    "is unavailable"
+                };
+                let fallback = if self.feed.is_some() {
+                    format!("Still listening on {}.", self.options.local_api_port)
+                } else {
+                    "Choose another port under Agents.".into()
+                };
+                self.notify(&format!("Port {port} {reason}. {fallback}"), true);
+                self.sync();
+                false
+            }
+        }
+    }
+    fn receive(&mut self, ev: Event, arrived: u64) {
+        self.board.push(ev, arrived);
+        self.welcome = 0;
+        self.wake();
+    }
+    fn signal(&mut self, agent: &str, name: &str) {
+        if self.options.reactions || agent == "preview" {
+            if let Some(ev) = Event::signal(agent, name) {
+                self.receive(ev, self.time());
+            }
+        }
+    }
+    fn drain_feed(&mut self) {
+        while let Some((when, event)) = self.feed.as_ref().and_then(|f| f.rx.try_recv().ok()) {
+            let ms = when.saturating_duration_since(self.clock).as_millis() as u64;
+            self.receive(event, ms);
+        }
+    }
+    fn activity(&mut self, now: u64) {
+        let latest = self.board.latest(now);
+        if latest.map(|a| a.order) == self.current.as_ref().map(|a| a.order) {
+            if let (Some(next), Some(active)) = (latest, &mut self.current) {
+                active.until = next.until;
+            }
+            return;
+        }
+        self.current = latest.cloned();
+        self.clear_caption();
+        self.tray
+            .tip(self.current.as_ref().map(|a| a.label.as_str()));
+        self.sync();
+    }
+    fn clear_caption(&mut self) {
+        self.caption = None;
+        if let Some(label) = &mut self.label {
+            label.hide();
+        }
+    }
+    fn draw_caption(&mut self, at: POINT, now: u64) {
+        let Some(active) = self
+            .current
+            .as_ref()
+            .filter(|a| self.options.show_activity && self.drag.is_none() && now < a.label_until)
+        else {
+            if let Some(label) = &mut self.label {
+                label.hide();
+            }
+            return;
+        };
+        let area = &self.position.area;
+        if self.caption.is_none() {
+            self.caption = dashboard::caption(
+                &active.label,
+                &active.event.detail,
+                active.event.state.id,
+                area.scale as f32,
+            );
+        }
+        let Some(frame) = &self.caption else { return };
+        if self.label.is_none() {
+            self.label = Layer::new("Sidestep activity").ok();
+        }
+        let Some(layer) = &mut self.label else { return };
+        let side = self.position.side;
+        let w = frame.width.min(area.right - area.left);
+        let h = frame.height.min(area.bottom - area.top);
+        let x = (at.x + (side - w) / 2)
+            .min(area.right - w - 2)
+            .max(area.left + 2)
+            .min(area.right - w);
+        let mut y = at.y - h - 1;
+        if y < area.top {
+            y = at.y + side + 1;
+        }
+        y = y.clamp(area.top, area.bottom - h);
+        let _ = layer.draw(frame, POINT { x, y }, w, h, false);
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        let now = self.time();
+        let dt = now.saturating_sub(self.last).max(1) as f64 / 1000.;
+        self.last = now;
+        if self.save.due.is_some_and(|due| now >= due) {
+            self.flush();
+        }
+        self.activity(now);
+        let panel = self.panel.as_ref().is_some_and(Dashboard::is_open);
+        if !self.visible && !panel {
+            let next = self
+                .current
+                .as_ref()
+                .map(|a| a.until + 1)
+                .into_iter()
+                .chain(self.save.due)
+                .min();
+            self.set_interval(next.map_or(0, |deadline| {
+                deadline.saturating_sub(now).clamp(15, 300000) as u32
+            }));
+            return Ok(());
+        }
+        let mut fast = false;
+        if self.visible {
+            let pointer = native::pointer();
+            let modifier = pointer.is_some() && native::modifier();
+            if self.drag.is_some() && (pointer.is_none() || !native::primary_button()) {
+                self.release(pointer);
+            }
+            fast = self.draw_pet(now, dt, pointer, modifier)?;
+        }
+        if let Some(d) = &self.panel {
+            fast |= d.preview(&self.book, now, dt);
+        }
+        self.set_interval(if fast {
+            15
+        } else if self.visible {
+            25
+        } else {
+            60
+        });
+        Ok(())
+    }
+    fn draw_pet(
+        &mut self,
+        now: u64,
+        dt: f64,
+        pointer: Option<POINT>,
+        modifier: bool,
+    ) -> Result<bool, String> {
+        if self.was_modifier != modifier {
+            self.was_modifier = modifier;
+            if !modifier {
+                self.pause_until = self.pause_until.max(now + 130);
+            }
+        }
+        self.pet
+            .interactive(pointer.is_some() && (modifier || self.drag.is_some()));
+        let p = &self.options.primary;
+        let selected = &mut self.position;
+        let side = selected.side;
+        if let Some(cursor) = pointer
+            .filter(|_| self.drag.is_none() && !modifier && p.dodge && now >= self.pause_until)
+        {
+            selected.motion.step(
+                dt,
+                cursor.x as f64,
+                (cursor.y - selected.y) as f64,
+                side as f64 * self.book.half_width,
+                side as f64 * self.book.half_height,
+                p.space as f64 * selected.area.scale,
+                p.grace_ms as f64 / 1000.,
+                p.dodge_speed,
+            );
+        }
+        let direction = if pointer.is_none() || modifier || self.drag.is_some() {
+            0
+        } else {
+            selected.motion.direction
+        };
+        let key = match direction {
+            1 => "right",
+            -1 => "left",
+            _ => self
+                .current
+                .as_ref()
+                .map_or(if now < self.welcome { "wave" } else { "idle" }, |a| {
+                    a.event.state.clip
+                }),
+        };
+        let frame = self.playback.at(&self.book, key, now);
+        let (center, draw_side) = if let (Some(drag), Some(cursor)) = (&self.drag, pointer) {
+            let at = drag.target(cursor);
+            let target = Monitor::at(at);
+            let width = target.side(p.size());
+            (target.center(at, width), width)
+        } else {
+            (selected.point(), side)
+        };
+        let at = POINT {
+            x: center.x - draw_side / 2,
+            y: center.y - draw_side / 2,
+        };
+        self.pet
+            .draw(frame, at, draw_side, draw_side, self.book.pixel_art)?;
+        self.draw_caption(at, now);
+        Ok(direction != 0 || self.drag.is_some())
+    }
+}
+
+impl App {
+    fn read_links(&mut self) {
+        if let Ok(exe) = env::current_exe() {
+            for (link, agent) in self.links.iter_mut().zip(AGENTS) {
+                *link = hooks::default_path(agent).is_ok_and(|p| hooks::connected(agent, &p, &exe));
+            }
+        }
+        self.sync();
+    }
+    fn connect(&mut self, index: usize) -> Result<(), String> {
+        let Some(&linked) = self.links.get(index) else {
+            return Ok(());
+        };
+        let agent = AGENTS[index];
+        let name = activity::agent(agent);
+        let path = hooks::default_path(agent)?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let mut prompt = if linked {
+            format!(
+                "Remove Sidestep’s notification hooks from {name}? Other settings will be kept."
+            )
+        } else {
+            format!("Let {name} send activity signals to Sidestep?\r\n\r\nThis adds local command hooks. Only fixed status codes are sent to the pet. Prompts, tool arguments and files are ignored.")
+        };
+        prompt.push_str(&format!("\r\n\r\nSettings file\r\n{}\r\n\r\nAn existing file is backed up beside the original before changes.",path.display()));
+        if !linked && agent == "codex" {
+            prompt.push_str("\r\n\r\nReview the new hooks in Codex Settings › Hooks or /hooks before they can run.");
+        }
+        let title = format!("{} {name}", if linked { "Disconnect" } else { "Connect" });
+        let owner = self.owner();
+        self.dialog(
+            move || dialogs::confirm(owner, &title, &prompt),
+            move |app, yes| {
+                if !yes {
+                    return;
+                }
+                if let Err(error) = hooks::change(agent, &path, &exe, !linked) {
+                    app.hook_error(error);
+                    return;
+                }
+                if linked {
+                    app.signal(agent, "idle");
+                }
+                app.read_links();
+                let result = if linked {
+                    format!("Removed Sidestep hooks. Restart {name} to reload settings.")
+                } else if agent == "codex" {
+                    "Review the new hooks in Codex Settings › Hooks or /hooks.".into()
+                } else {
+                    format!("Hooks added. Reopen {name} to load the changes.")
+                };
+                app.notify(&result, false);
+            },
+        );
+        Ok(())
+    }
+    fn hook_error(&mut self, error: String) {
+        let owner = self.owner();
+        self.dialog(
+            move || {
+                dialogs::message(
+                    owner,
+                    "Could not update the connection",
+                    &error,
+                    MB_OK | MB_ICONWARNING,
+                )
+            },
+            |app, _| app.read_links(),
+        );
+    }
+    fn action(&mut self, action: Action) {
+        use Action::*;
+        match action {
+            Closed => {
+                self.panel = None;
+                self.flush();
+            }
+            Resume => self.wake(),
+            Quit => self.quit(),
+            Toggle => self.toggle(),
+            ToggleDodge => {
+                self.options.primary.dodge = !self.options.primary.dodge;
+                self.anchor();
+                self.changed();
+            }
+            ToggleLabels => {
+                self.options.show_activity = !self.options.show_activity;
+                self.clear_caption();
+                self.changed();
+            }
+            ToggleApi => {
+                if self.feed.take().is_some() {
+                    self.options.local_api = false;
+                    self.board.clear_http();
+                    self.activity(self.time());
+                } else {
+                    self.bind(self.options.local_api_port);
+                }
+                self.changed();
+            }
+            SetPort(port) if port > 0 && port != self.options.local_api_port => {
+                if self.feed.is_some() && !self.bind(port) {
+                    return;
+                }
+                self.options.local_api_port = port;
+                self.changed();
+            }
+            SetPort(_) => {}
+            SetSpace(v) => {
+                self.options.primary.space = v.clamp(0, 160);
+                self.changed();
+            }
+            SetSpeed(v) => {
+                self.options.primary.dodge_speed = v.clamp(50, 200);
+                self.changed();
+            }
+            SetDelay(v) => {
+                self.options.primary.grace_ms = v.clamp(250, 6000);
+                self.changed();
+            }
+            SetSize(v) => {
+                self.options.primary.set_size(v);
+                self.anchor();
+                self.changed();
+            }
+            FinishResize => self.finish_resize(),
+            Dock(i) => self.dock(i),
+            Theme(name) => {
+                self.options.theme = name.into();
+                self.changed();
+            }
+            Select(id) => self.select(id),
+            Refresh => self.refresh(),
+            BrowseFile => {
+                let owner = self.owner();
+                self.dialog(
+                    move || dialogs::files(owner),
+                    |app, paths| {
+                        for path in paths {
+                            app.import(&path);
+                        }
+                    },
+                );
+            }
+            ImportMenu(x, y) => {
+                let theme = self.options.theme.clone();
+                let owner = self.owner();
+                self.dialog(
+                    move || menu::import(x, y, &theme),
+                    move |app, choice| match choice {
+                        Command::File => app.action(BrowseFile),
+                        Command::Folder => app.dialog(
+                            move || dialogs::folder(owner),
+                            |app, path| {
+                                if let Some(path) = path {
+                                    app.import(&path);
+                                }
+                            },
+                        ),
+                        Command::Browse => app.action(Petdex),
+                        Command::Help => app.dialog(move || dialogs::help(owner), |_, _| {}),
+                        _ => {}
+                    },
+                );
+            }
+            PetMenu(id, x, y) => {
+                let theme = self.options.theme.clone();
+                self.dialog(
+                    move || menu::remove(x, y, &theme),
+                    move |app, selected| {
+                        if selected {
+                            app.confirm_remove(id);
+                        }
+                    },
+                );
+            }
+            Import(path) => self.import(&path),
+            Petdex => {
+                if !dialogs::petdex(self.owner()) {
+                    self.notify("Open petdex.dev in your browser to browse pets.", true);
+                }
+            }
+            ReadLinks => self.read_links(),
+            Connect(i) => {
+                if let Err(e) = self.connect(i) {
+                    self.hook_error(e);
+                }
+            }
+            CopyEndpoint => {
+                if dialogs::copy(self.owner(), &feed::endpoint(self.options.local_api_port)) {
+                    self.notify("Copied the local API address.", false);
+                } else {
+                    self.notify("Clipboard unavailable. Please try again.", true);
+                }
+            }
+            Signal(state) => self.signal("preview", state),
+            MoreTools => {
+                let owner = self.owner();
+                let url = feed::endpoint(self.options.local_api_port);
+                self.dialog(
+                    move || dialogs::show_other(owner, &url),
+                    |app, copied| match copied {
+                        Some(true) => app.notify("Copied the local status command.", false),
+                        Some(false) => app.notify("Clipboard unavailable. Please try again.", true),
+                        None => {}
+                    },
+                );
+            }
+        }
+    }
+    fn command(&mut self, cmd: Command, at: POINT) {
+        match cmd {
+            Command::Open => self.show(),
+            Command::Import => {
+                self.show();
+                self.action(Action::BrowseFile);
+            }
+            Command::Visibility => self.toggle(),
+            Command::Dodge => self.action(Action::ToggleDodge),
+            Command::Labels => self.action(Action::ToggleLabels),
+            Command::Bring => {
+                self.options.primary.screen = Monitor::at(at).name;
+                self.dock(2);
+                if !self.visible {
+                    self.toggle();
+                }
+            }
+            Command::Quit => self.quit(),
+            Command::Check => {
+                if let Some(t) = self.updates.check() {
+                    self.options.last_update_check_utc = t;
+                    self.changed();
+                }
+            }
+            Command::Download => self.updates.download_or_show(),
+            Command::Auto => {
+                self.options.auto_update = !self.options.auto_update;
+                self.updates.set_enabled(self.options.auto_update);
+                self.changed();
+            }
+            _ => {}
+        }
+    }
+    fn dispatch(&mut self, notice: Notice) -> Result<(), String> {
+        match notice {
+            Notice::Tick => self.tick()?,
+            Notice::Show => self.show(),
+            Notice::Signal(agent, state) => self.signal(agent, state),
+            Notice::Grab(p) => self.grab(p),
+            Notice::Drop(p) => self.release(p),
+            Notice::Display => {
+                if self.drag.is_none() {
+                    self.anchor();
+                    self.finish_resize();
+                    self.sync();
+                    self.wake();
+                }
+            }
+            Notice::Feed => self.drain_feed(),
+            Notice::Update => {
+                if self.updates.poll() {
+                    menu::update_completed(
+                        &self.updates.title(),
+                        self.updates.status(),
+                        self.updates.action(),
+                    );
+                }
+            }
+            Notice::Dashboard => self.drain_panel(),
+            Notice::Tray(at) => {
+                self.updates.poll();
+                let popup = menu::tray(at, &self.options, self.visible, &self.updates);
+                self.dialog(popup, move |app, cmd| app.command(cmd, at));
+            }
+            Notice::Taskbar => self.tray.add(),
+            Notice::Quit => self.quit(),
+            Notice::Flush => self.flush(),
+        }
+        Ok(())
+    }
+    pub fn run(mut self) -> Result<(), String> {
+        self = self.run_dialogs();
+        while !self.exiting && native::pump() {
+            while let Some(next) = native::notice() {
+                if self.exiting {
+                    break;
+                }
+                self.dispatch(next)?;
+                if !self.dialogs.is_empty() {
+                    self = self.run_dialogs();
+                }
+            }
+        }
+        self.quit();
+        Ok(())
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        self.receiver.timer(0);
+        if self.save.due.is_some() {
+            let _ = self.options.save(&self.root);
+        }
+    }
+}

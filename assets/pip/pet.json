@@ -1,0 +1,6 @@
+{
+  "id": "pip",
+  "displayName": "Pip",
+  "description": "A rust-red panda with a mint scarf and quick feet.",
+  "spritesheetPath": "spritesheet.png"
+}

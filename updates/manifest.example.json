@@ -1,0 +1,9 @@
+{
+  "version": "1.0.1",
+  "assets": {
+    "rust": {
+      "url": "http://127.0.0.1:47322/Sidestep-Portable-win-x64.zip",
+      "sha256": "b9089f7a802ef65eb4b80b5d9c802784fad0c5fa8b64f699a9d0945e43c462f1"
+    }
+  }
+}
