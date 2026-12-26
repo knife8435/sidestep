@@ -379,6 +379,47 @@ fn live_update() {
 }
 
 #[test]
+fn pet_menu_survives_held_alt_and_accepts_selection() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_MENU, VK_RETURN};
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let h = app.receiver.0;
+    let at = app.position.point();
+    app.dispatch(Notice::PetMenu(at)).unwrap();
+    // Post only to this thread's test window. No physical input or global
+    // keyboard state changes. Bound the native menu loop if selection fails.
+    unsafe extern "system" fn end(hwnd: HWND, _: u32, id: usize, _: u32) {
+        KillTimer(hwnd, id);
+        EndMenu();
+    }
+    unsafe {
+        assert_ne!(SetTimer(h, 43, 1200, Some(end)), 0);
+        for _ in 0..2 {
+            assert_ne!(
+                PostMessageW(h, WM_SYSKEYDOWN, VK_MENU as usize, 0x60380001),
+                0
+            );
+        }
+        assert_ne!(
+            PostMessageW(h, WM_SYSKEYUP, VK_MENU as usize, 0xc0380001),
+            0
+        );
+        assert_ne!(PostMessageW(h, WM_KEYDOWN, VK_DOWN as usize, 1), 0);
+        assert_ne!(PostMessageW(h, WM_KEYDOWN, VK_RETURN as usize, 1), 0);
+    }
+    app = app.run_dialogs();
+    unsafe {
+        KillTimer(h, 43);
+    }
+    assert!(
+        app.panel.as_ref().is_some_and(Dashboard::is_open),
+        "Alt repeat dismissed the pet menu before Open Sidestep could be selected"
+    );
+    app.quit();
+}
+
+#[test]
 fn tray_menu_keeps_activity_and_animation_live() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();

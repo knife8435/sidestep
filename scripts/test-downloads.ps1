@@ -9,7 +9,8 @@ $portable = Join-Path $dir 'Sidestep-Portable-win-x64.exe'
 $versions = foreach ($path in $setup,$portable) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
     if ($info.OriginalFilename -cne [IO.Path]::GetFileName($path) -or
-        $info.ProductName -cne 'Sidestep' -or !$info.ProductVersion) {
+        $info.ProductName -cne 'Sidestep' -or $info.ProductVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$' -or
+        $info.FileVersion -notin @($info.ProductVersion, "$($info.ProductVersion).0")) {
         throw "Unexpected Windows release metadata for $path."
     }
     $info.ProductVersion

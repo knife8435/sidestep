@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Fixed the pet menu closing immediately when holding **Alt** and right-clicking the pet.
+- The updater now recognizes four-part hotfix tags such as `v1.0.2.1` as well as standard three-part releases.
+
 ## 1.0.1
 
 - **Desktop → Hide in fullscreen** hides the pet and its label during fullscreen games, videos and presentations. Your manual **Hide pet** choice stays in effect.

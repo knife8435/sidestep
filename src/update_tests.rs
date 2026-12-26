@@ -74,6 +74,20 @@ fn setup_requires_its_own_install_location_and_marker() {
 }
 
 #[test]
+fn github_hotfix_uses_the_exact_four_part_tag_for_both_assets() {
+    let mut data = github_response();
+    let [major, minor, patch, revision] = version(INSTALLED).unwrap();
+    let number = format!("{major}.{minor}.{patch}.{}", revision + 1);
+    data["tag_name"] = json!(format!("v{number}"));
+    for (index, name) in [SETUP_FILENAME, FILENAME].into_iter().enumerate() {
+        data["assets"][index]["browser_download_url"] = json!(github_asset(&number, name));
+        let offer = Release::from_github(&data, name).unwrap().unwrap();
+        assert_eq!(offer.number, number);
+        assert_eq!(offer.filename, name);
+    }
+}
+
+#[test]
 fn github_stable_release() {
     let source = Endpoint::parse(GITHUB_FEED).unwrap();
     let parse = |body: &Value| Release::parse(&source, &serde_json::to_vec(body).unwrap(), true);
@@ -402,7 +416,7 @@ fn endpoints_and_versions() {
         "{".to_string(),
         manifest.replace(&newer, "01.2.3"),
         manifest.replace(&newer, "65536.2.3"),
-        manifest.replace(&newer, "1.2.3.4"),
+        manifest.replace(&newer, "1.2.3.4.5"),
         manifest.replace("rust", "csharp"),
         manifest.replace("sha256", "sha1"),
         manifest.replace("app.exe", "app.zip"),

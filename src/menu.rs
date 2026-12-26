@@ -18,8 +18,10 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
+        System::Threading::GetCurrentThreadId,
         UI::{
             Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED, ODT_MENU},
+            Input::KeyboardAndMouse::VK_MENU,
             Shell::*,
             WindowsAndMessaging::*,
         },
@@ -159,15 +161,54 @@ fn tray_items(p: &Preferences, visible: bool, u: &Updater) -> Vec<Item> {
     ]
 }
 
+// A held Alt unlocks the overlay, but its auto-repeat also cancels a native
+// popup. Filter only repeats in this thread's menu loop, leaving fresh Alt
+// presses, key releases and normal menu navigation to Windows.
+struct PetMenuFilter(HHOOK);
+
+impl PetMenuFilter {
+    fn install() -> Self {
+        unsafe extern "system" fn filter(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if code == MSGF_MENU as i32 && l != 0 {
+                let msg = &*(l as *const MSG);
+                if matches!(msg.message, WM_SYSKEYDOWN | WM_KEYDOWN)
+                    && msg.wParam == VK_MENU as usize
+                    && msg.lParam & (1 << 30) != 0
+                {
+                    return 1;
+                }
+            }
+            CallNextHookEx(null_mut(), code, w, l)
+        }
+        Self(unsafe {
+            SetWindowsHookExW(WH_MSGFILTER, Some(filter), null_mut(), GetCurrentThreadId())
+        })
+    }
+}
+
+impl Drop for PetMenuFilter {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(self.0);
+            }
+        }
+    }
+}
+
 pub fn tray(
     at: POINT,
     p: &Preferences,
     visible: bool,
     u: &Updater,
+    from_pet: bool,
 ) -> impl FnOnce() -> Command + 'static {
     let items = tray_items(p, visible, u);
     let theme = p.theme.clone();
-    move || popup(at, &theme, items)
+    move || {
+        let _filter = from_pet.then(PetMenuFilter::install);
+        popup(at, &theme, items)
+    }
 }
 pub fn import(x: i32, y: i32, theme: &str) -> Command {
     popup(

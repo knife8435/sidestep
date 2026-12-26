@@ -45,8 +45,9 @@ try {
     $upgrades = @(Read-SidestepTable Upgrade UpgradeCode,VersionMin,VersionMax,Attributes,ActionProperty)
     $old = $upgrades | Where-Object ActionProperty -eq 'PREVIOUS'
     $new = $upgrades | Where-Object ActionProperty -eq 'NEWER'
+    $expectedMsiVersion = $exeVersion.ToString(3)
     if ($upgrades.Count -ne 2 -or $old.UpgradeCode -ne $upgradeCode -or $new.UpgradeCode -ne $upgradeCode -or
-        $old.VersionMin -or $old.VersionMax -ne $version -or $old.Attributes -ne '513' -or
+        $version -ne $expectedMsiVersion -or $old.VersionMin -or $old.VersionMax -ne $version -or $old.Attributes -ne '513' -or
         $new.VersionMax -or $new.VersionMin -ne $version -or $new.Attributes -ne '2') {
         throw 'Wrong Rust upgrade family or version bounds.'
     }

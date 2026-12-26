@@ -1,6 +1,6 @@
 # Using Sidestep
 
-This guide covers Sidestep 1.0.1 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
+This guide covers Sidestep 1.0.2 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
 
 ## First launch
 
@@ -14,7 +14,7 @@ Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8
 The downloads are unsigned. To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
-$tag = 'v1.0.1'
+$tag = 'v1.0.2'
 $file = 'Sidestep-Portable-win-x64.exe'
 $url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
 $release = Invoke-RestMethod -Uri $url -ErrorAction Stop
@@ -45,7 +45,7 @@ If the pet still doesn't start at sign-in, check **Windows Settings → Apps →
 
 ## Put Pip where you want
 
-Hold **Shift** or **Alt** before moving onto the pet, then drag and release the mouse button where the pet should live. Ordinary clicks pass through. For a preset, choose **Left**, **Center** or **Right** under **Home position**. The tray’s **Bring to this screen** helps recover a pet after changing monitors.
+Hold **Shift** or **Alt** before moving onto the pet, then drag and release the mouse button where the pet should live. Ordinary clicks pass through. To open the pet’s context menu, hold **Alt** and right-click. For a preset, choose **Left**, **Center** or **Right** under **Home position**. The tray’s **Bring to this screen** helps recover a pet after changing monitors.
 
 Under **Pet**, drag a slider or click its number and type a value. **Enter**, **Tab** or clicking away applies the edit. **Esc** cancels. Turn on **Dodge cursor** to edit the first three controls.
 
@@ -134,9 +134,9 @@ Changes save automatically. Quit the app before manually changing `preferences.j
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **Tray → Updates → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-**Coming from v1.0.0?** Upgrade manually to [v1.0.1](https://github.com/knife8435/sidestep/releases/tag/v1.0.1). [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the new Online Setup.
+**Coming from v1.0.0?** Upgrade manually to [v1.0.2](https://github.com/knife8435/sidestep/releases/tag/v1.0.2). [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
 
-For subsequent official releases, choose **Tray → Update to … → Update and restart**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement.
+**Coming from v1.0.1?** Choose **Tray → Updates → Check for updates**. Reopen the tray menu and choose **Update to 1.0.2 → Update and restart**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement. Starting with v1.0.2, this also works for four-part hotfix tags.
 
 - **Portable** keeps the EXE name, `data\` and any `Sidestep.portable` marker. Sidestep restarts from the new EXE and tries to restore the old one if launch fails. For manual recovery, quit the app, move the new EXE aside and copy `data\updates\<version>\previous.bak` back to the original EXE path and filename.
 - **Installed** opens the verified Setup and closes Sidestep. Setup downloads the matching app, checks it against the digest embedded in Setup, then upgrades and verifies the installation before restarting Sidestep. If you cancel, reopen Sidestep from Start. If Windows asks for a reboot, restart Windows first.

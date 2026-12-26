@@ -100,8 +100,9 @@ function Build-SidestepBinary([string]$Target, [string]$Filename, [string]$Featu
         }
     }
     $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    if ($version.ProductVersion -cne $package.version -or $version.OriginalFilename -cne $Filename) {
-        throw "The Windows executable must be $Filename version $($package.version)."
+    if ($version.ProductVersion -cne $releaseVersion -or $version.FileVersion -cne $fileVersion -or
+        $version.OriginalFilename -cne $Filename) {
+        throw "The Windows executable must be $Filename version $releaseVersion."
     }
     # A Cargo configuration can override the target even on an x64 host.
     $inputFile = [IO.File]::OpenRead($exe)
@@ -132,6 +133,9 @@ try {
     if ($LASTEXITCODE) { throw 'Could not read the locked dependency graph.' }
     $meta = $metadata | ConvertFrom-Json
     $package = $meta.packages | Where-Object id -eq $meta.resolve.root
+    # Mirror build.rs. Only hotfix tags have a fourth component.
+    $releaseVersion = $package.version.Replace('+', '.')
+    $fileVersion = if ($package.version.Contains('+')) { $releaseVersion } else { "$releaseVersion.0" }
     $prefixes = @{}
     $prefixes[$meta.workspace_root] = '/sidestep'
     $prefixes[$meta.target_directory] = '/target'
@@ -167,7 +171,7 @@ try {
     [IO.File]::Copy($exe,(Join-Path $source 'Sidestep.exe'))
     [IO.File]::WriteAllText((Join-Path $source 'Sidestep.installed'), 'Sidestep installed', [Text.Encoding]::ASCII)
     $pin = [ordered]@{
-        version = $package.version
+        version = $releaseVersion
         bytes = [IO.FileInfo]::new($exe).Length
         sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     }
@@ -185,7 +189,7 @@ try {
     foreach ($name in $downloads) {
         [IO.File]::Move((Join-Path $stage $name),(Join-Path $out $name),$true)
     }
-    Write-Output "Sidestep $($package.version) | Verified portable EXE and matching Setup | $out"
+    Write-Output "Sidestep $releaseVersion | Verified portable EXE and matching Setup | $out"
     Write-Output $sums
 } finally {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags

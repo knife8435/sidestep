@@ -15,7 +15,8 @@ fixture.writeUInt16LE(0x8664, 68);
 fixture.writeUInt16LE(2, 86);
 fixture.writeUInt16LE(0x20b, 88);
 const cargo = readFileSync(join(__dirname, '..', 'Cargo.toml'), 'utf8');
-const [, current, major, minor, patch] = cargo.match(/^version\s*=\s*"((\d+)\.(\d+)\.(\d+))"\s*$/m);
+const [, installed, major, minor, patch] = cargo.match(/^version\s*=\s*"((\d+)\.(\d+)\.(\d+)(?:\+\d+)?)"\s*$/m);
+const current = installed.replace('+', '.');
 manifest.version = major + '.' + minor + '.' + (Number(patch) + 1);
 
 let port = 47322;

@@ -1092,6 +1092,7 @@ impl App {
         );
     }
     fn dispatch(&mut self, notice: Notice) -> Result<(), String> {
+        let from_pet = matches!(&notice, Notice::PetMenu(_));
         match notice {
             Notice::Tick => self.tick()?,
             Notice::Show => self.show(),
@@ -1119,12 +1120,12 @@ impl App {
                 }
             }
             Notice::Dashboard => self.drain_panel(),
-            Notice::Tray(at) => {
+            Notice::Tray(at) | Notice::PetMenu(at) => {
                 self.updates.poll();
                 if self.installing && !self.updates.busy() {
                     return Ok(());
                 }
-                let popup = menu::tray(at, &self.options, self.visible, &self.updates);
+                let popup = menu::tray(at, &self.options, self.visible, &self.updates, from_pet);
                 self.dialog(popup, move |app, cmd| app.command(cmd, at));
             }
             Notice::Taskbar => self.tray.add(),

@@ -47,6 +47,7 @@ For focused checks, run these commands. They simulate foreground coverage, hotke
 
 ```powershell
 cargo test --locked --release -- fullscreen hotkey shortcut
+cargo test --locked --release -- pet_menu_survives tray_menu_keeps
 cargo test --locked --release -- update:: apply:: restart::
 cargo test --locked --release --features web-setup --bin SidestepSetup
 ```
@@ -86,7 +87,7 @@ The verification commands serve the portable EXE from a local update server and 
 | `src/apply.rs`, `src/restart.rs`, `src/setup/upgrade.rs` | Portable replacement and rollback, process handoff and installed upgrades |
 | `src/setup/`, `scripts/setup-msi.ps1`, `scripts/test-msi.ps1` | Web installer, per-user Windows Installer database and package checks |
 | `scripts/test-downloads.ps1` | Local Setup and EXE verification and corruption tests |
-| `build.rs`, `sidestep.rc`, `resources/` | Windows resources generated using the Cargo version |
+| `build.rs`, `sidestep.rc`, `resources/` | Generate Windows resources from Cargo, including the optional [hotfix revision](RELEASING.md#build-and-check-the-downloads) |
 | `third_party/libwebp/` | Embedded decoder DLLs, hashes and license |
 
 ## Regenerate the artwork

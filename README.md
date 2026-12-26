@@ -20,7 +20,7 @@ Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Onc
 
 Sidestep runs offline without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
 
-> **New in [v1.0.1](https://github.com/knife8435/sidestep/releases/tag/v1.0.1)** · Hide Pip during fullscreen games and videos, set global shortcuts and install future updates from the tray. Using v1.0.0? [Upgrade manually](docs/USAGE.md#settings-and-updates) this time.
+> **[v1.0.2 hotfix](https://github.com/knife8435/sidestep/releases/tag/v1.0.2)** · Hold **Alt** and right-click Pip. The menu now stays open while you choose a command, even if you keep holding Alt. [Update from v1.0.1](docs/USAGE.md#settings-and-updates) using the tray menu.
 
 <p align="center">
   <img src="docs/images/pet.png" width="49%" alt="Pet settings in the light theme with Pip and four movement and size sliders">

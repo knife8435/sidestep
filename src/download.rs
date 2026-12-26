@@ -11,7 +11,7 @@ use windows_sys::Win32::Networking::WinHttp::*;
 pub(crate) const GITHUB_FEED: &str =
     "https://api.github.com/repos/knife8435/sidestep/releases/latest";
 const RELEASES: &str = "https://github.com/knife8435/sidestep/releases";
-pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const INSTALLED: &str = env!("SIDESTEP_VERSION");
 pub(crate) const FILENAME: &str = "Sidestep-Portable-win-x64.exe";
 pub(crate) const SETUP_FILENAME: &str = "Sidestep-Setup-win-x64.exe";
 const LOCATION_LIMIT: usize = 8192;
@@ -297,11 +297,15 @@ impl Drop for Internet {
     }
 }
 
-pub(crate) fn version(s: &str) -> Option<[u16; 3]> {
+pub(crate) fn version(s: &str) -> Option<[u16; 4]> {
     let mut parts = s.split('.');
-    let mut number = [0; 3];
-    for octet in &mut number {
-        let v = parts.next()?;
+    let mut number = [0; 4];
+    for (i, octet) in number.iter_mut().enumerate() {
+        let v = match parts.next() {
+            Some(v) => v,
+            None if i == 3 => break,
+            None => return None,
+        };
         if (v.len() > 1 && v.starts_with('0')) || !v.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -421,10 +425,19 @@ mod tests {
             "1.0.1-rc.1",
             "1.0.0/extra",
             "1.0.0?x",
+            "1.0.1.",
+            "1.0.1.01",
+            "1.0.1.65536",
+            "1.0.0.0.1",
             "65536.0.0",
         ] {
             assert!(fetch_release_exe(invalid, 100, &mut bytes).is_err());
         }
+        assert_eq!(version("1.0.2"), Some([1, 0, 2, 0]));
+        assert_eq!(version("1.0.2.1"), Some([1, 0, 2, 1]));
+        assert!(version("1.0.2.1").unwrap() > version("1.0.2").unwrap());
+        assert!(version("1.0.2.10").unwrap() > version("1.0.2.9").unwrap());
+        assert!(version("1.0.3").unwrap() > version("1.0.2.10").unwrap());
         for invalid in [0, EXE_MIN - 1, EXE_LIMIT + 1, usize::MAX] {
             assert!(fetch_release_exe("1.0.0", invalid, &mut bytes).is_err());
         }

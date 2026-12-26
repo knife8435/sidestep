@@ -57,6 +57,7 @@ pub enum Notice {
     Show,
     Signal(&'static str, &'static str),
     Tray(POINT),
+    PetMenu(POINT),
     Hotkey(usize, isize),
     Grab(POINT),
     Drop(Option<POINT>),
@@ -218,7 +219,7 @@ unsafe extern "system" fn layer(hwnd: HWND, msg: u32, w: usize, l: isize) -> isi
         WM_CANCELMODE | WM_CAPTURECHANGED => push(Notice::Drop(None)),
         WM_RBUTTONUP if interactive() => {
             if let Some(p) = pointer() {
-                push(Notice::Tray(p));
+                push(Notice::PetMenu(p));
             }
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => push(Notice::Display),

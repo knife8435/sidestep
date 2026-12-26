@@ -49,7 +49,7 @@ impl Endpoint {
 
 #[cfg(test)]
 pub(super) fn next_version() -> String {
-    let [major, minor, patch] = version(INSTALLED).unwrap();
+    let [major, minor, patch, _] = version(INSTALLED).unwrap();
     format!("{major}.{minor}.{}", patch + 1)
 }
 

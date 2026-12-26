@@ -37,15 +37,33 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SIDESTEP_RELEASE_NOTICES");
     println!("cargo:rerun-if-env-changed=SIDESTEP_WEB_PAYLOAD");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let version = env!("CARGO_PKG_VERSION");
+    // Cargo uses numeric build metadata for the optional Windows revision.
+    let cargo = env!("CARGO_PKG_VERSION");
+    let version = cargo.replace('+', ".");
+    let file_version = if cargo.contains('+') {
+        version.clone()
+    } else {
+        format!("{version}.0")
+    };
+    assert_eq!(file_version.split('.').count(), 4);
+    for part in file_version.split('.') {
+        assert_eq!(
+            part.parse::<u16>()
+                .expect("numeric Windows version")
+                .to_string(),
+            part
+        );
+    }
+    println!("cargo:rustc-env=SIDESTEP_VERSION={version}");
     let manifest = fs::read_to_string("resources/app.manifest")
         .unwrap()
-        .replace("@VERSION@", version);
+        .replace("@FILE_VERSION@", &file_version);
     fs::write(out.join("sidestep.manifest"), manifest).unwrap();
     let mut script = fs::read_to_string("sidestep.rc")
         .unwrap()
-        .replace("@VERSION@", version)
-        .replace("@NUM@", &version.replace('.', ","));
+        .replace("@VERSION@", &version)
+        .replace("@FILE_VERSION@", &file_version)
+        .replace("@NUM@", &file_version.replace('.', ","));
     if let Some(notices) = env::var_os("SIDESTEP_RELEASE_NOTICES") {
         let source = PathBuf::from(notices);
         println!("cargo:rerun-if-changed={}", source.display());

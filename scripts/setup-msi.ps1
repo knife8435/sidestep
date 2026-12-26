@@ -33,7 +33,8 @@ $exe = $entries[$payload.Sidestep]
 $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe.FullName)
 $exeVersion = [version]$metadata.FileVersion
 $version = $exeVersion.ToString(3)
-if ($metadata.OriginalFilename -cne 'Sidestep-Portable-win-x64.exe' -or $version -cne $metadata.ProductVersion -or
+$expectedProduct = if ($exeVersion.Revision -gt 0) { $exeVersion.ToString(4) } else { $version }
+if ($metadata.OriginalFilename -cne 'Sidestep-Portable-win-x64.exe' -or $expectedProduct -cne $metadata.ProductVersion -or
     $exeVersion.Major -gt 255 -or $exeVersion.Minor -gt 255 -or $exeVersion.Build -gt 65535) {
     throw 'Expected the portable release renamed to Sidestep.exe with a valid Windows Installer version.'
 }
@@ -99,8 +100,9 @@ function New-SidestepDatabase {
         Invoke-SidestepMsi $info Persist
     } finally { Close-SidestepMsi $info }
 
-    # Each build has its own product code. Only this Rust upgrade family can be
-    # replaced. The cached MSI can remove Sidestep offline.
+    # MSI ProductVersion accepts only three numeric fields. The inclusive
+    # VersionMax deliberately lets a four-field hotfix replace an earlier
+    # release with the same MSI version. Each package gets its own ProductCode.
     Add-SidestepTable Property 'Property:s72 Value:l0' @"
 ProductName^Sidestep
 ProductCode^$productCode
