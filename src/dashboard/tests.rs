@@ -344,6 +344,87 @@ fn links_use_the_current_windows_cursor_scheme() {
 }
 
 #[test]
+fn startup_switch_tracks_the_host_on_both_tabs() {
+    let mut ui = Ui::new();
+    let mut painter = Painter::new(null_mut()).unwrap();
+    for mode in ["Light", "Dark"] {
+        let c = Palette::new(is_dark(mode));
+        ui.colors = c;
+        ui.view = example(mode);
+        for agents in [false, true] {
+            ui.agents = agents;
+            ui.layout();
+            assert_eq!(ui.at((45, 526)), Some(Startup));
+            assert_eq!(ui.at((120, 526)), Some(Startup));
+            assert!(ui.tip(Some(Startup)).contains("sign in"));
+            assert!(ui.tip(Some(Scene)).contains("Shift or Alt"));
+            ui.focus = Some(Theme(0));
+            ui.tab(true);
+            assert_eq!(ui.focus, Some(Startup));
+            let bounds = ui.area(Startup).unwrap();
+            for scale in [1., 1.25, 1.5, 2.] {
+                assert!(bounds.physical(scale).right < (304. * scale) as i32);
+                for on in [false, true] {
+                    ui.view.run_at_startup = on;
+                    assert!(painter.render(&ui, scale, false));
+                    let pixel = |x: f32| {
+                        let i = (((526. * scale) as i32 * painter.width + (x * scale) as i32) * 4)
+                            as usize;
+                        u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap())
+                    };
+                    assert_eq!(pixel(36.), if on { c.green } else { 0xffffffff });
+                    assert_eq!(pixel(54.), if on { c.on_green } else { c.track });
+                }
+            }
+            ui.notice = "Unable to change startup.".into();
+            ui.layout();
+            assert!(ui.area(Startup).is_none());
+            assert_eq!(ui.at((45, 526)), Some(Notice));
+            ui.notice.clear();
+            ui.layout();
+            assert!(ui.area(Notice).is_none());
+            assert_eq!(ui.area(Startup), Some(bounds));
+        }
+    }
+}
+
+#[test]
+fn startup_clicks_and_keyboard_never_activate_through_a_notice() {
+    let initialized = unsafe { OleInitialize(null()) >= 0 };
+    {
+        let probe = Probe::new();
+        let d = &probe.dashboard;
+        let mut ui = Ui::new();
+        ui.view = example("System");
+        ui.layout();
+        let tap = |key: u16| unsafe { SendMessageW(d.hwnd(), WM_KEYDOWN, key as usize, 1) };
+        let backwards = unsafe { GetKeyState(VK_SHIFT.into()) } < 0;
+        for _ in 0..ui.hits.len() {
+            ui.tab(backwards);
+            tap(VK_TAB);
+            if ui.focus == Some(Startup) {
+                break;
+            }
+        }
+        tap(VK_SPACE);
+        assert_eq!(d.take_actions(), [Action::ToggleStartup]);
+        d.notify("Unable to change startup.", true);
+        tap(VK_RETURN);
+        probe.click(120, 526);
+        assert!(d.take_actions().is_empty());
+        probe.click(120, 526);
+        assert_eq!(d.take_actions(), [Action::ToggleStartup]);
+        probe.click(425, 32);
+        assert_eq!(d.take_actions(), [Action::ReadLinks]);
+        probe.click(45, 526);
+        assert_eq!(d.take_actions(), [Action::ToggleStartup]);
+    }
+    if initialized {
+        unsafe { OleUninitialize() };
+    }
+}
+
+#[test]
 fn native_editor_mouse_tab_and_drop_messages() {
     use Number::*;
     let initialized = unsafe { OleInitialize(null()) >= 0 };

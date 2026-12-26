@@ -110,7 +110,7 @@ pub fn signal(agent: &str, state: &str) -> bool {
 
 pub struct Instance(HANDLE);
 impl Instance {
-    pub fn acquire() -> Result<Option<Self>, String> {
+    pub fn acquire(at_sign_in: bool) -> Result<Option<Self>, String> {
         // Keep the name alive until the status of CreateMutexW is captured.
         let name = wide(&format!("Local\\{TITLE}"));
         let mutex = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
@@ -121,6 +121,9 @@ impl Instance {
         if status == ERROR_ALREADY_EXISTS {
             unsafe {
                 CloseHandle(mutex);
+            }
+            if at_sign_in {
+                return Ok(None);
             }
             for _ in 0..12 {
                 if post(OPEN, 0, 0) {

@@ -7,6 +7,7 @@ Use Windows x64. The executable includes Pip, the tray icon, the settings artwor
 - [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++**, the MSVC x64 tools and a Windows SDK. The SDK provides `rc.exe` for the icon, DPI manifest and version information.
 - [Rust via rustup](https://rustup.rs/) with the stable `x86_64-pc-windows-msvc` toolchain. Check the `host` line of `rustc -vV`.
 - [PowerShell 7](https://github.com/PowerShell/PowerShell/releases) for the scripts. For all checks, also install [Node.js](https://nodejs.org/) 18 or newer, Git for Windows or a POSIX `sh`, and curl.
+- Packaging uses the Windows Installer service and its built-in COM interface. No separate installer authoring tools are required.
 
 ## Compile and run
 
@@ -43,25 +44,39 @@ rustup component add rustfmt clippy
 
 This checks formatting and Clippy, runs adapter tests, then runs the optimized Rust suite against a temporary update server. For one quick pass without the mock server, use `cargo test --locked --release`. Tests that require the server skip their network steps in that mode.
 
-## Make a portable release
+## Build the Windows downloads
 
 ```powershell
 .\scripts\package.ps1 -Verify
 .\scripts\verify.ps1 -Artifacts .\dist
 ```
 
-Packaging runs the Rust tests, links the VC runtime statically, checks the executable version and architecture, collects license notices and checks every ZIP entry. The second command exercises the actual ZIP with a local mock update. Find `Sidestep-Portable-win-x64.zip` and `SHA256SUMS.txt` in `dist\`. Pass `-OutputDirectory` to the package script to choose a different destination. See [Releasing](RELEASING.md) for GitHub setup.
+Use the files in `dist\` for distribution. Pass `-OutputDirectory` to the package script to choose a different destination.
+
+| File | Purpose |
+| --- | --- |
+| `Sidestep-Portable-win-x64.exe` | Single-file build with the `standalone` feature and embedded notices. Always stores data beside the executable. |
+| `Sidestep-Portable-win-x64.zip` | Standard build with a portable marker, guides, licenses and adapters. Also supplies Setup and the app updater. |
+| `Sidestep-Setup-win-x64.exe` | Web installer with the `web-setup` feature, Windows Installer database and the expected ZIP length and SHA-256. |
+| `SHA256SUMS.txt` | One SHA-256 entry for each of the three downloads. |
+
+Packaging links the VC runtime statically, checks the Windows version resources and architecture, collects notices and verifies the ZIP entries. The script builds Setup against that exact ZIP. A bare Cargo build of `SidestepSetup` lacks the release data required to install. Publish all four outputs from the same run, without repacking the ZIP.
+
+The verification commands use the actual ZIP with a local update server and check the installer package without installing Sidestep. See the [release guide](RELEASING.md) for the GitHub download check.
 
 ## Source map
 
 | Path | What lives there |
 | --- | --- |
 | `src/main.rs`, `src/app.rs` | Startup, event loop, signals and commands |
+| `src/startup.rs` | Optional per-user Windows Startup shortcut, target checks and removal |
 | `src/layer.rs`, `src/motion.rs`, `src/position.rs` | Transparent overlay, cursor avoidance and monitor placement |
 | `src/dashboard/`, `src/menu.rs`, `src/config.rs` | Settings, native menus and saved preferences |
 | `src/sprites/`, `assets/pip/` | Image decoding, sprite packs, animation and original artwork |
 | `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Event priority, local HTTP and agent connections |
-| `src/update.rs`, `updates/` | GitHub Releases, ZIP verification and the local test server |
+| `src/update.rs`, `src/download.rs`, `updates/` | Update checks, shared WinHTTP downloads and the local test server |
+| `src/setup/`, `scripts/setup-msi.ps1`, `scripts/test-msi.ps1` | Web installer, per-user Windows Installer database and package checks |
+| `scripts/test-downloads.ps1` | Local checksums, package verification and corruption tests |
 | `build.rs`, `sidestep.rc`, `resources/` | Windows resources generated using the Cargo version |
 | `third_party/libwebp/` | Embedded decoder DLLs, hashes and license |
 

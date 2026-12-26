@@ -18,6 +18,7 @@ use crate::{
     native::{self, Notice, Window},
     position::{Monitor, Placement},
     sprites::{Book, Frame, Library, Playback},
+    startup::Registration,
     update::Updater,
 };
 use std::{
@@ -68,6 +69,8 @@ pub struct App {
     current: Option<Activity>,
     feed: Option<Feed>,
     links: [bool; 3],
+    startup: Option<Registration>,
+    run_at_startup: bool,
     panel: Option<Dashboard>,
     failure: Option<String>,
     updates: Updater,
@@ -110,6 +113,13 @@ impl App {
         }
         let tray = Tray::new(receiver.0, icon);
         let updates = Updater::new(&options.update_url, &root, receiver.0, native::UPDATE);
+        #[cfg(test)]
+        let startup = Some(Registration::isolated(
+            root.join("Test Startup"),
+            env::current_exe().unwrap(),
+        ));
+        #[cfg(not(test))]
+        let startup = Registration::current().ok();
         let mut host = Self {
             root,
             options,
@@ -133,6 +143,8 @@ impl App {
             current: None,
             feed: None,
             links: [false; 3],
+            startup,
+            run_at_startup: false,
             panel: None,
             failure,
             updates,
@@ -209,6 +221,7 @@ impl App {
             pets: self.library.pets.clone(),
             selected: p.pet.clone(),
             visible: self.visible,
+            run_at_startup: self.run_at_startup,
             dodge: p.dodge,
             space: p.space,
             speed: p.dodge_speed,
@@ -243,6 +256,7 @@ impl App {
                 }
             }
         }
+        self.read_startup();
         self.sync();
         if let Some(d) = &self.panel {
             d.preview(&self.book, self.time(), 0.001);
@@ -709,6 +723,13 @@ impl App {
             |app, _| app.read_links(),
         );
     }
+    fn read_startup(&mut self) {
+        self.run_at_startup = self
+            .startup
+            .as_ref()
+            .is_some_and(|s| s.enabled() == Ok(true));
+    }
+
     fn action(&mut self, action: Action) {
         use Action::*;
         match action {
@@ -719,6 +740,18 @@ impl App {
             Resume => self.wake(),
             Quit => self.quit(),
             Toggle => self.toggle(),
+            ToggleStartup => {
+                let result = self
+                    .startup
+                    .as_ref()
+                    .ok_or("Cannot locate the Windows Startup folder.")
+                    .and_then(|s| s.set(!self.run_at_startup));
+                self.read_startup();
+                self.sync();
+                if let Err(message) = result {
+                    self.notify(message, true);
+                }
+            }
             ToggleDodge => {
                 self.options.primary.dodge = !self.options.primary.dodge;
                 self.anchor();

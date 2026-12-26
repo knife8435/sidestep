@@ -646,6 +646,7 @@ impl Panel {
             Sample(i) => self.emit(Action::Signal(SAMPLES[i])),
             Other => self.emit(Action::MoreTools),
             Notice => self.notify("", false),
+            Startup => self.emit(Action::ToggleStartup),
             Theme(i) => self.emit(Action::Theme(THEMES[i])),
             Quit => self.emit(Action::Quit),
         }

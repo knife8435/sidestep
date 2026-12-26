@@ -5,6 +5,7 @@ mod app;
 mod config;
 mod dashboard;
 mod dialogs;
+mod download;
 mod feed;
 mod hooks;
 mod layer;
@@ -13,6 +14,7 @@ mod motion;
 mod native;
 mod position;
 mod sprites;
+mod startup;
 mod update;
 
 // Windows can return the same timestamp to multiple test threads. Give
@@ -45,7 +47,18 @@ fn start() -> Result<(), String> {
         }
         return Ok(());
     }
-    let Some(_single) = native::Instance::acquire()? else {
+    // The per-user MSI invokes this only during an explicit uninstall.
+    // Never open another window or touch another copy's shortcut.
+    if matches!(args.as_slice(), [flag] if flag == "--remove-startup") {
+        if let Ok(_sta) = native::Apartment::start() {
+            if let Ok(entry) = startup::Registration::current() {
+                let _ = entry.set(false);
+            }
+        }
+        return Ok(());
+    }
+    let at_sign_in = matches!(args.as_slice(), [flag] if flag == "--startup");
+    let Some(_single) = native::Instance::acquire(at_sign_in)? else {
         return Ok(());
     };
     let _sta = native::Apartment::start()?;
@@ -55,7 +68,7 @@ fn start() -> Result<(), String> {
             .ok_or("Cannot locate the Sidestep directory.")?,
     )?;
     let mut app = app::App::new(root)?;
-    if let Some(first) = args.first() {
+    if let Some(first) = args.first().filter(|_| !at_sign_in) {
         if first == "--settings" {
             app.show();
         } else if Path::new(first).exists() {

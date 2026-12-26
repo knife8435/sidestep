@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Build the Windows x64 portable download. No credentials or publishing steps.
+# Build the portable EXE, ZIP and version-pinned web setup. No publishing or installation.
 [CmdletBinding()]
 param(
     [switch]$Verify,
@@ -10,6 +10,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $platform = 'x86_64-pc-windows-msvc'
 $binary = 'Sidestep'
+$portableName = 'Sidestep-Portable-win-x64.exe'
+$setupName = 'Sidestep-Setup-win-x64.exe'
 $archiveName = 'Sidestep-Portable-win-x64.zip'
 
 # Read the notices from the actual locked dependency sources, including any
@@ -72,6 +74,117 @@ function Get-SidestepReleaseFlags($Prefixes) {
     return $flags -join $separator
 }
 
+function Build-SidestepBinary([string]$Target, [string]$Filename, [string]$Feature = '') {
+    $options = @('rustc','--locked','--release','--bin',$Target,'--message-format=json-render-diagnostics')
+    if ($Feature) { $options += @('--features',$Feature) }
+    $messages = & cargo @options -- -C target-feature=+crt-static
+    if ($LASTEXITCODE) { throw "Could not compile $Filename." }
+    $artifacts = @(foreach ($message in $messages) {
+        $item = $message | ConvertFrom-Json
+        if ($item.reason -eq 'compiler-artifact' -and $item.package_id -eq $package.id -and
+            $item.target.name -ceq $Target -and $item.executable) { $item.executable }
+    })
+    if ($artifacts.Count -ne 1) { throw "Expected one $Target.exe from Cargo." }
+    $exe = $artifacts[0]
+    # Linker and generated-code paths are outside rustc's remapping. Refuse
+    # to package the executable if any known source root remains visible.
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    foreach ($image in [Text.Encoding]::UTF8.GetString($bytes),
+                       [Text.Encoding]::Unicode.GetString($bytes),
+                       [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)) {
+        foreach ($path in $prefixes.Keys) {
+            foreach ($needle in $path,$path.Replace('\','/')) {
+                if ($image.Contains($needle, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "An absolute build path remains in $Filename. Check your release flags."
+                }
+            }
+        }
+    }
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+    if ($version.ProductVersion -cne $package.version -or $version.OriginalFilename -cne $Filename) {
+        throw "The Windows executable must be $Filename version $($package.version)."
+    }
+    # A Cargo configuration can override the target even on an x64 host.
+    $inputFile = [IO.File]::OpenRead($exe)
+    try {
+        $pe = [Reflection.PortableExecutable.PEReader]::new($inputFile)
+        try {
+            if ($pe.PEHeaders.CoffHeader.Machine -ne [Reflection.PortableExecutable.Machine]::Amd64) {
+                throw "The portable build requires a Windows x64 binary. Check your Cargo build target."
+            }
+        } finally { $pe.Dispose() }
+    } finally { $inputFile.Dispose() }
+    # Cargo reuses the same output path across feature sets. Preserve each
+    # variant immediately so the ZIP always contains the standard edition.
+    [IO.File]::Copy($exe,(Join-Path $stage $Filename))
+}
+
+function New-SidestepArchive([string]$Path, [string]$Source) {
+    $exe = Join-Path $stage 'Sidestep.exe'
+    # An explicit list keeps developer settings, local profiles and debug symbols
+    # out of the portable archive even if they exist next to a build.
+    $files = [ordered]@{
+        "$binary.exe" = $exe
+        'LibWebP-LICENSE.txt' = Join-Path $root 'third_party\libwebp\LibWebP-LICENSE.txt'
+    }
+    foreach ($relative in @(
+        'LICENSE','README.md','CHANGELOG.md','docs/USAGE.md','docs/PETS.md','docs/BUILDING.md','docs/RELEASING.md',
+        'assets/branding/logo.png','assets/branding/social-preview.png','docs/images/pet.png','docs/images/agents.png',
+        'adapters/README.md','adapters/notify.cjs','adapters/notify.sh','adapters/mcp.cjs','adapters/tests.cjs',
+        'adapters/codex/hooks.json','adapters/claude/settings.json'
+    )) { $files[$relative] = Join-Path $root $relative }
+    $copyright = Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html'
+    if ([IO.File]::Exists($copyright)) { $files['Rust-stdlib-notices.html'] = $copyright }
+    $generated = [ordered]@{
+        'Sidestep.portable' = "Keep this file beside $binary.exe to store preferences, pets and downloads in the data folder."
+        'THIRD-PARTY-NOTICES.txt' = $notices
+    }
+    $hashes = [ordered]@{}
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            $stamp = [DateTimeOffset][IO.File]::GetLastWriteTimeUtc($exe)
+            foreach ($name in @($files.Keys) + @($generated.Keys)) {
+                if ($files.Contains($name)) { $bytes = [IO.File]::ReadAllBytes($files[$name]) }
+                else { $bytes = [Text.Encoding]::UTF8.GetBytes($generated[$name]) }
+                if (!$bytes.Length) { throw "Empty release entry $name." }
+                $hashes[$name] = [Convert]::ToHexString($sha.ComputeHash($bytes)).ToLowerInvariant()
+                if ($name -cne 'Sidestep.portable') {
+                    $sourcePath = Join-Path $Source $name
+                    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($sourcePath))
+                    [IO.File]::WriteAllBytes($sourcePath,$bytes)
+                }
+                $entry = $archive.CreateEntry($name)
+                $entry.LastWriteTime = $stamp
+                $stream = $entry.Open()
+                try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+
+        # Reopen and hash each uncompressed entry before replacing the last ZIP.
+        $view = [IO.Compression.ZipFile]::OpenRead($Path)
+        try {
+            if ($view.Entries.Count -ne $hashes.Count) { throw 'Unexpected ZIP entry count.' }
+            foreach ($item in $hashes.GetEnumerator()) {
+                $stream = $view.GetEntry($item.Key).Open()
+                try {
+                    if ([Convert]::ToHexString($sha.ComputeHash($stream)).ToLowerInvariant() -cne $item.Value) {
+                        throw "ZIP verification failed for $($item.Key)."
+                    }
+                } finally { $stream.Dispose() }
+            }
+        } finally { $view.Dispose() }
+    } finally { $sha.Dispose() }
+    return $hashes
+}
+
+$out = [IO.Directory]::CreateDirectory($out).FullName
+$stageName = 'sidestep-' + [guid]::NewGuid().ToString('N')
+$stage = [IO.Directory]::CreateDirectory((Join-Path $out $stageName)).FullName
+$previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$previousPin = $env:SIDESTEP_WEB_PAYLOAD
+$previousNotices = $env:SIDESTEP_RELEASE_NOTICES
 Push-Location -LiteralPath $root
 try {
     $compiler = & rustc -vV
@@ -91,119 +204,62 @@ try {
             $prefixes[(Split-Path -Parent $crateDirectory)] = '/crates'
         }
     }
-    $previous = $env:CARGO_ENCODED_RUSTFLAGS
-    try {
-        $env:CARGO_ENCODED_RUSTFLAGS = Get-SidestepReleaseFlags $prefixes
-        if ($Verify) {
-            & cargo test --locked --release
-            if ($LASTEXITCODE) { throw 'Sidestep release tests failed.' }
-        }
-        # Read the output path from Cargo so custom target directories work.
-        # Link the VC runtime into Sidestep.exe for clean Windows installations.
-        $messages = & cargo rustc --locked --release --bin $binary --message-format=json-render-diagnostics -- -C target-feature=+crt-static
-        if ($LASTEXITCODE) { throw 'Sidestep release build failed.' }
-    } finally { $env:CARGO_ENCODED_RUSTFLAGS = $previous }
-    $artifacts = @(foreach ($message in $messages) {
-        $item = $message | ConvertFrom-Json
-        if ($item.reason -eq 'compiler-artifact' -and $item.package_id -eq $package.id -and
-            $item.target.name -ceq $binary -and $item.executable) { $item.executable }
-    })
-    if ($artifacts.Count -ne 1) { throw "Expected one $binary.exe from Cargo." }
-    $exe = $artifacts[0]
-    # Linker and generated-code paths are outside rustc's remapping. Refuse
-    # to package the executable if any known source root remains visible.
-    $bytes = [IO.File]::ReadAllBytes($exe)
-    foreach ($image in [Text.Encoding]::UTF8.GetString($bytes),
-                       [Text.Encoding]::Unicode.GetString($bytes),
-                       [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1)) {
-        foreach ($path in $prefixes.Keys) {
-            foreach ($needle in $path,$path.Replace('\','/')) {
-                if ($image.Contains($needle, [StringComparison]::OrdinalIgnoreCase)) {
-                    throw 'An absolute build path remains in Sidestep.exe. Check your release flags.'
-                }
-            }
-        }
+    $env:CARGO_ENCODED_RUSTFLAGS = Get-SidestepReleaseFlags $prefixes
+    $env:SIDESTEP_WEB_PAYLOAD = $null
+    $env:SIDESTEP_RELEASE_NOTICES = $null
+    if ($Verify) {
+        & cargo test --release --locked --bin Sidestep
+        if ($LASTEXITCODE) { throw 'Sidestep release tests failed.' }
+        & cargo test --release --locked --features web-setup --bin SidestepSetup
+        if ($LASTEXITCODE) { throw 'Setup release tests failed.' }
     }
-    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
-    if ($version.ProductVersion -cne $package.version -or $version.OriginalFilename -cne "$binary.exe") {
-        throw "The Windows executable must be $binary.exe version $($package.version)."
-    }
-    # A Cargo configuration can override the target even on an x64 host.
-    $inputFile = [IO.File]::OpenRead($exe)
-    try {
-        $pe = [Reflection.PortableExecutable.PEReader]::new($inputFile)
-        try {
-            if ($pe.PEHeaders.CoffHeader.Machine -ne [Reflection.PortableExecutable.Machine]::Amd64) {
-                throw "The portable build requires a Windows x64 binary. Check your Cargo build target."
-            }
-        } finally { $pe.Dispose() }
-    } finally { $inputFile.Dispose() }
+
     $notices = Get-SidestepNotices $meta.packages $sysroot
-} finally { Pop-Location }
+    $embedded = @(
+        [IO.File]::ReadAllText((Join-Path $root 'LICENSE'))
+        [IO.File]::ReadAllText((Join-Path $root 'third_party\libwebp\LibWebP-LICENSE.txt'))
+        $notices
+    ) -join [Environment]::NewLine
+    $env:SIDESTEP_RELEASE_NOTICES = Join-Path $stage 'notices.txt'
+    [IO.File]::WriteAllText($env:SIDESTEP_RELEASE_NOTICES,$embedded)
+    Build-SidestepBinary $binary 'Sidestep.exe'
+    Build-SidestepBinary $binary $portableName 'standalone'
 
-# An explicit list keeps developer settings, local profiles and debug symbols
-# out of the portable archive even if they exist next to a build.
-$files = [ordered]@{
-    "$binary.exe" = $exe
-    'LibWebP-LICENSE.txt' = Join-Path $root 'third_party\libwebp\LibWebP-LICENSE.txt'
-}
-foreach ($relative in @(
-    'LICENSE','README.md','CHANGELOG.md','docs/USAGE.md','docs/PETS.md','docs/BUILDING.md','docs/RELEASING.md',
-    'assets/branding/logo.png','assets/branding/social-preview.png','docs/images/pet.png','docs/images/agents.png',
-    'adapters/README.md','adapters/notify.cjs','adapters/notify.sh','adapters/mcp.cjs','adapters/tests.cjs',
-    'adapters/codex/hooks.json','adapters/claude/settings.json'
-)) { $files[$relative] = Join-Path $root $relative }
-$copyright = Join-Path $sysroot 'share\doc\rust\COPYRIGHT-library.html'
-if ([IO.File]::Exists($copyright)) { $files['Rust-stdlib-notices.html'] = $copyright }
-$generated = [ordered]@{
-    'Sidestep.portable' = "Keep this file beside $binary.exe to store preferences, pets and downloads in the data folder."
-    'THIRD-PARTY-NOTICES.txt' = $notices
-}
+    $zip = Join-Path $stage $archiveName
+    $source = Join-Path $stage 'files'
+    $hashes = New-SidestepArchive $zip $source
+    $pin = [ordered]@{
+        version = $package.version
+        bytes = [IO.FileInfo]::new($zip).Length
+        sha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        files = $hashes
+    }
+    [IO.File]::WriteAllText((Join-Path $stage 'payload.json'), ($pin | ConvertTo-Json -Compress -Depth 4))
+    & (Join-Path $PSScriptRoot 'setup-msi.ps1') -Files $source -OutputPath (Join-Path $stage 'Sidestep.msi') -Verify:$Verify
+    $env:SIDESTEP_WEB_PAYLOAD = $stage
+    Build-SidestepBinary 'SidestepSetup' $setupName 'web-setup'
 
-[void][IO.Directory]::CreateDirectory($out)
-$dest = Join-Path $out $archiveName
-$temp = Join-Path $out ("sidestep-$([guid]::NewGuid().ToString('N')).tmp")
-$receipt = "$temp.sha256"
-$hashes = @{}
-$sha = [Security.Cryptography.SHA256]::Create()
-try {
-    $archive = [IO.Compression.ZipFile]::Open($temp, [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        $stamp = [DateTimeOffset][IO.File]::GetLastWriteTimeUtc($exe)
-        foreach ($name in @($files.Keys) + @($generated.Keys)) {
-            if ($files.Contains($name)) { $bytes = [IO.File]::ReadAllBytes($files[$name]) }
-            else { $bytes = [Text.Encoding]::UTF8.GetBytes($generated[$name]) }
-            if (!$bytes.Length) { throw "Empty release entry $name." }
-            $hashes[$name] = [Convert]::ToBase64String($sha.ComputeHash($bytes))
-            $entry = $archive.CreateEntry($name)
-            $entry.LastWriteTime = $stamp
-            $stream = $entry.Open()
-            try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-        }
-    } finally { $archive.Dispose() }
-
-    # Reopen and hash each uncompressed entry before replacing the last ZIP.
-    $view = [IO.Compression.ZipFile]::OpenRead($temp)
-    try {
-        if ($view.Entries.Count -ne $hashes.Count) { throw 'Unexpected ZIP entry count.' }
-        foreach ($item in $hashes.GetEnumerator()) {
-            $stream = $view.GetEntry($item.Key).Open()
-            try {
-                if ([Convert]::ToBase64String($sha.ComputeHash($stream)) -cne $item.Value) {
-                    throw "ZIP verification failed for $($item.Key)."
-                }
-            } finally { $stream.Dispose() }
-        }
-    } finally { $view.Dispose() }
-    $digest = (Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash.ToLowerInvariant()
-    [IO.File]::WriteAllText($receipt, "$digest  $archiveName" + [char]10, [Text.Encoding]::ASCII)
-    [IO.File]::Move($temp, $dest, $true)
-    [IO.File]::Move($receipt, (Join-Path $out 'SHA256SUMS.txt'), $true)
-    Write-Output "Sidestep $($package.version) | Verified all $($hashes.Count) entries in $dest"
-    Write-Output "$digest  $archiveName"
+    $downloads = @($portableName,$setupName,$archiveName)
+    $sums = foreach ($name in $downloads) {
+        $digest = (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$digest  $name"
+    }
+    [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), ($sums -join [char]10) + [char]10, [Text.Encoding]::ASCII)
+    & (Join-Path $PSScriptRoot 'test-downloads.ps1') -Artifacts $stage
+    foreach ($name in $downloads + 'SHA256SUMS.txt') {
+        [IO.File]::Move((Join-Path $stage $name),(Join-Path $out $name),$true)
+    }
+    Write-Output "Sidestep $($package.version) | Verified $($hashes.Count) ZIP entries | $out"
+    Write-Output $sums
 } finally {
-    $sha.Dispose()
-    foreach ($path in $temp,$receipt) {
-        if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
+    $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
+    $env:SIDESTEP_WEB_PAYLOAD = $previousPin
+    $env:SIDESTEP_RELEASE_NOTICES = $previousNotices
+    Pop-Location
+    $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
+    if ([IO.Path]::GetDirectoryName($resolved) -eq [IO.Path]::TrimEndingDirectorySeparator($out) -and
+        [IO.Path]::GetFileName($resolved) -eq $stageName -and
+        !([IO.File]::GetAttributes($resolved) -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
     }
 }

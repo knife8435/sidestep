@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
-use std::{env, net::TcpListener, time::Duration};
+use std::{
+    env,
+    net::TcpListener,
+    ptr::null_mut,
+    time::{Duration, Instant},
+};
 
 struct Fixture(PathBuf);
 
@@ -87,43 +92,6 @@ fn github_stable_release() {
         let mut invalid = data.clone();
         invalid["assets"][1][field] = value;
         assert_eq!(parse(&invalid).unwrap_err(), INVALID);
-    }
-}
-
-#[test]
-fn github_redirect_policy() {
-    let source = Endpoint::parse(GITHUB_FEED).unwrap();
-    let asset = Release::from_github(&github_response())
-        .unwrap()
-        .unwrap()
-        .asset;
-    let signed = "https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?a=%2B&b=2";
-    let location = || Some(signed.to_string());
-    assert_eq!(
-        source.response(Some(404), false, location).unwrap_err(),
-        NO_RELEASE
-    );
-    assert_eq!(
-        asset.response(Some(404), true, location).unwrap_err(),
-        UNREACHABLE
-    );
-    // Neither a feed nor a direct custom download accepts a redirect.
-    assert!(source.response(Some(302), false, location).is_err());
-    assert!(asset.response(Some(302), false, location).is_err());
-    assert!(asset.response(Some(302), true, || None).is_err());
-    let cdn = asset.response(Some(302), true, location).unwrap().unwrap();
-    assert!(cdn.path.ends_with("?a=%2B&b=2"));
-    assert!(cdn.response(Some(302), false, location).is_err());
-    assert!(cdn.response(Some(200), false, location).unwrap().is_none());
-    for invalid in [
-        signed.replace("https:", "http:"),
-        signed.replace(".com/", ".com.example.com/"),
-        signed.replace(".com/", ".com:8443/"),
-        signed.replace("github-production-release-asset", "other"),
-        format!("{signed}#fragment"),
-        format!("{signed}{}", "a".repeat(LOCATION_LIMIT)),
-    ] {
-        assert!(asset.response(Some(302), true, || Some(invalid)).is_err());
     }
 }
 

@@ -8,10 +8,20 @@ readme = "README.md"
 edition = "2021"
 publish = false
 build = "build.rs"
+default-run = "Sidestep"
+
+[features]
+standalone = []
+web-setup = ["windows-sys/Win32_System_ApplicationInstallationAndServicing"]
 
 [[bin]]
 name = "Sidestep"
 path = "src/main.rs"
+
+[[bin]]
+name = "SidestepSetup"
+path = "src/setup/main.rs"
+required-features = ["web-setup"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

@@ -1,4 +1,8 @@
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 // Resolve rc.exe without requiring a Developer Command Prompt.
 fn rc() -> PathBuf {
@@ -30,29 +34,76 @@ fn main() {
         println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=RC");
+    println!("cargo:rerun-if-env-changed=SIDESTEP_RELEASE_NOTICES");
+    println!("cargo:rerun-if-env-changed=SIDESTEP_WEB_PAYLOAD");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let res = out.join("sidestep.res");
-    let rc_file = out.join("sidestep.rc");
     let version = env!("CARGO_PKG_VERSION");
     let manifest = fs::read_to_string("resources/app.manifest")
         .unwrap()
         .replace("@VERSION@", version);
     fs::write(out.join("sidestep.manifest"), manifest).unwrap();
-    let script = fs::read_to_string("sidestep.rc")
+    let mut script = fs::read_to_string("sidestep.rc")
         .unwrap()
         .replace("@VERSION@", version)
         .replace("@NUM@", &version.replace('.', ","));
-    fs::write(&rc_file, script).unwrap();
+    if let Some(notices) = env::var_os("SIDESTEP_RELEASE_NOTICES") {
+        let source = PathBuf::from(notices);
+        println!("cargo:rerun-if-changed={}", source.display());
+        fs::copy(source, out.join("notices.txt")).expect("Cannot read the release notices");
+        script.push_str("\n100 RCDATA \"notices.txt\"\n");
+    }
+    if cfg!(feature = "standalone") {
+        resource(
+            &out,
+            &script,
+            "Sidestep",
+            "Sidestep-Portable-win-x64.exe",
+            "Sidestep Portable",
+        );
+    } else {
+        resource(&out, &script, "Sidestep", "Sidestep.exe", "Sidestep");
+    }
+    if cfg!(feature = "web-setup") {
+        // Plain development builds and tests never inherit a stale release pin.
+        let payload = env::var_os("SIDESTEP_WEB_PAYLOAD").map(PathBuf::from);
+        for name in ["Sidestep.msi", "payload.json"] {
+            let dest = out.join(name);
+            if let Some(dir) = &payload {
+                let source = dir.join(name);
+                println!("cargo:rerun-if-changed={}", source.display());
+                fs::copy(source, dest).expect("Cannot read the pinned release payload");
+            } else {
+                fs::write(dest, []).unwrap();
+            }
+        }
+        resource(
+            &out,
+            &script,
+            "SidestepSetup",
+            "Sidestep-Setup-win-x64.exe",
+            "Sidestep Setup",
+        );
+    }
+}
+
+fn resource(out: &Path, script: &str, binary: &str, filename: &str, description: &str) {
+    let res = out.join(format!("{binary}.res"));
+    let rc_file = out.join(format!("{binary}.rc"));
+    let body = script
+        .replace("@BINARY@", binary)
+        .replace("@FILENAME@", filename)
+        .replace("@DESCRIPTION@", description);
+    fs::write(&rc_file, body).unwrap();
     assert!(Command::new(rc())
         .arg("/nologo")
         .arg("/i")
-        .arg(&out)
+        .arg(out)
         .arg("/fo")
         .arg(&res)
         .arg(rc_file)
         .status()
         .expect("Install the Windows SDK or set RC to the path of rc.exe")
         .success());
-    println!("cargo:rustc-link-arg={}", res.display());
-    println!("cargo:rustc-link-arg=/MANIFEST:NO");
+    println!("cargo:rustc-link-arg-bin={binary}={}", res.display());
+    println!("cargo:rustc-link-arg-bin={binary}=/MANIFEST:NO");
 }

@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knife8435/sidestep/releases"><strong>Download for Windows x64</strong></a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe"><strong>Portable EXE</strong></a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe"><strong>Online Setup</strong></a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/PETS.md">Make a pet</a> ·
   <a href="docs/BUILDING.md">Build from source</a>
@@ -17,20 +18,26 @@
 
 Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Once the coast is clear, Pip heads home. Clicks pass through to your desktop, even when the pet is sitting on a button.
 
-Sidestep runs on its own, offline, without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
+Sidestep runs offline without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
 
 <p align="center">
   <img src="docs/images/pet.png" width="49%" alt="Pet settings in the light theme with Pip and four movement and size sliders">
   <img src="docs/images/agents.png" width="49%" alt="Agents settings in the dark theme with optional connections and reaction previews">
 </p>
 
-## Get started
+## Get started on Windows x64
 
-1. Download **`Sidestep-Portable-win-x64.zip`** from [Releases](https://github.com/knife8435/sidestep/releases).
-2. Extract the whole ZIP to a writable folder and run **`Sidestep.exe`**.
-3. Hold **Shift** or **Alt** and drag Pip to set a new home. Click the tray icon to open settings.
+| Download | How to use it |
+| --- | --- |
+| [Portable EXE](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe) | Put the single file in a writable folder and run it. Pets and settings stay in `data\` beside it. |
+| [Online Setup](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe) | Setup downloads and verifies the matching files from GitHub. Open **Sidestep** from Start or the optional desktop shortcut. |
+| [Portable ZIP](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.zip) | Get the app, guides and adapters together. Extract everything, keep `Sidestep.portable` beside `Sidestep.exe` and run the EXE. |
 
-Keep `Sidestep.portable` beside the executable. Your settings and imported pets live in the adjacent `data` folder. The portable build is unsigned. You can compare its SHA-256 with the release checksum using the [user guide](docs/USAGE.md).
+The Windows downloads are unsigned. [Check your file’s SHA-256](docs/USAGE.md) against the [release checksums](https://github.com/knife8435/sidestep/releases/latest/download/SHA256SUMS.txt) before opening it.
+
+Hold **Shift** or **Alt** and drag Pip to set a new home. Click the tray icon to open settings.
+
+Want Pip to greet you when you sign in? Turn on **Run at startup** at the bottom left of either settings tab. It starts off and applies only to your Windows account.
 
 ## Make it yours
 
@@ -39,7 +46,7 @@ Keep `Sidestep.portable` beside the executable. Your settings and imported pets 
 - **Appearance** · Follow Windows or choose a light or dark theme. Buttons use your Windows Link Select pointer.
 - **Reactions** · Try a preview in **Agents**, connect Codex, Claude Code or Antigravity, or send your own [local events](adapters/README.md).
 
-The local API starts off. Sidestep checks GitHub for updates at startup at most once a day. Turn off **Check on startup** in the tray’s **Updates** menu to skip these requests. Downloads and installation are manual.
+The local API starts off. Sidestep checks GitHub for updates at startup at most once a day. Turn off **Check on startup** in the tray’s **Updates** menu to skip these requests. You decide when to [download and install updates](docs/USAGE.md#settings-and-updates).
 
 ## Build and contribute
 

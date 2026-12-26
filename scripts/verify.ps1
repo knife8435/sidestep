@@ -12,6 +12,7 @@ $server.ArgumentList.Add((Join-Path $root 'updates\mock.cjs'))
 $server.ArgumentList.Add('--port')
 $server.ArgumentList.Add('0')
 if ($Artifacts) {
+    & (Join-Path $PSScriptRoot 'test-downloads.ps1') -Artifacts $Artifacts
     $server.ArgumentList.Add('--artifacts')
     $server.ArgumentList.Add((Resolve-Path -LiteralPath $Artifacts).Path)
 }
@@ -23,8 +24,15 @@ try {
     if ($LASTEXITCODE) { throw 'Please run cargo fmt.' }
     & cargo clippy --locked --release --all-targets -- -D warnings
     if ($LASTEXITCODE) { throw 'Clippy failed.' }
+    & cargo clippy --locked --release --all-targets --all-features -- -D warnings
+    if ($LASTEXITCODE) { throw 'Clippy failed for the single EXE or setup.' }
     & node --test adapters/tests.cjs
     if ($LASTEXITCODE) { throw 'Adapter tests failed.' }
+    $env:SIDESTEP_TEST_UPDATE_URL = $null
+    & cargo test --locked --release --features web-setup --bin SidestepSetup
+    if ($LASTEXITCODE) { throw 'Setup tests failed.' }
+    & cargo test --locked --release --features standalone --bin Sidestep -- config:: hooks:: startup
+    if ($LASTEXITCODE) { throw 'Standalone settings or connection tests failed.' }
     $mock = [Diagnostics.Process]::Start($server)
     $line = $mock.StandardOutput.ReadLineAsync()
     if (!$line.Wait(10000) -or $line.Result -notmatch '^http://127\.0\.0\.1:[0-9]+/manifest\.json$') {

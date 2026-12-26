@@ -52,6 +52,36 @@ fn dispatch_worker(app: &mut App, msg: u32) {
 }
 
 #[test]
+fn startup_choice_follows_this_copy_across_restart() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let link = fixture.0.join("Test Startup/Sidestep.lnk");
+    {
+        let mut app = fixture.app();
+        app.read_startup();
+        assert!(!app.run_at_startup && !link.exists());
+        app.action(Action::ToggleStartup);
+        assert!(app.run_at_startup && link.exists());
+        app.quit();
+    }
+    let mut restarted = fixture.app();
+    restarted.read_startup();
+    assert!(restarted.run_at_startup);
+    restarted.action(Action::ToggleStartup);
+    assert!(!restarted.run_at_startup && !link.exists());
+    fs::write(&link, b"another app").unwrap();
+    restarted.action(Action::ToggleStartup);
+    assert!(!restarted.run_at_startup);
+    assert!(restarted
+        .failure
+        .as_ref()
+        .unwrap()
+        .contains("shell:startup"));
+    assert_eq!(fs::read(&link).unwrap(), b"another app");
+    restarted.quit();
+}
+
+#[test]
 fn drag_dodge_and_tray_commands() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();

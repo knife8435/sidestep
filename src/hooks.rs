@@ -123,11 +123,19 @@ pub fn change(agent: &str, path: &Path, exe: &Path, connect: bool) -> Result<()>
 
 fn executable(agent: &str, path: &Path) -> Result<String> {
     let exe = local(path)?;
-    if !exe
-        .file_name()
-        .is_some_and(|s| s.eq_ignore_ascii_case("Sidestep.exe"))
+    // A hook persists an absolute command. Keep the accepted names stable
+    // across updates and decline browser-generated duplicate filenames.
+    let name = exe.file_name().ok_or(BAD_PATH)?;
+    if !(name.eq_ignore_ascii_case("Sidestep.exe")
+        || cfg!(feature = "standalone")
+            && name.eq_ignore_ascii_case("Sidestep-Portable-win-x64.exe"))
     {
-        return Err("Connections require a stable path to Sidestep.exe.".into());
+        return Err(if cfg!(feature = "standalone") {
+            "Connections require a stable path to Sidestep-Portable-win-x64.exe or Sidestep.exe."
+        } else {
+            "Connections require a stable path to Sidestep.exe."
+        }
+        .into());
     }
     let text = exe.to_str().ok_or(BAD_PATH)?;
     // Claude uses a literal argv array. Other clients interpret commands in

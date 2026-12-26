@@ -2,18 +2,41 @@
 
 ## First launch
 
-Download **`Sidestep-Portable-win-x64.zip`** and **`SHA256SUMS.txt`** from the same [GitHub release](https://github.com/knife8435/sidestep/releases). Sidestep is a portable, unsigned Windows x64 app. To check the ZIP before opening it, run this in PowerShell in your download folder.
+Choose one Windows x64 download and **`SHA256SUMS.txt`** from the same [GitHub release](https://github.com/knife8435/sidestep/releases).
+
+| File | Best for |
+| --- | --- |
+| `Sidestep-Portable-win-x64.exe` | Running from a single file, including offline |
+| `Sidestep-Setup-win-x64.exe` | Installing for your Windows account with a Start menu entry |
+| `Sidestep-Portable-win-x64.zip` | Keeping the app, guides and adapters together |
+
+The downloads are unsigned. Before opening a file, run this in PowerShell in your download folder. Change `$file` to the exact name of your download. The check looks up the matching line in the checksum file.
 
 ```powershell
-$zip = 'Sidestep-Portable-win-x64.zip'
-$expected = ((Get-Content .\SHA256SUMS.txt -Raw).Trim() -split '\s+')[0]
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
-'ZIP matches the release checksum'
+$file = 'Sidestep-Portable-win-x64.exe'
+$pattern = '^([0-9a-f]{64})\s+' + [regex]::Escape($file) + '$'
+$lines = @(Get-Content -LiteralPath .\SHA256SUMS.txt | Where-Object { $_ -match $pattern })
+if ($lines.Count -ne 1) { throw 'Expected one matching checksum' }
+$expected = ($lines[0] -split '\s+')[0]
+if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+"Verified $file"
 ```
 
-Extract the entire ZIP into a writable folder and run **Sidestep.exe**. Pip starts near the bottom right. Left-click the tray icon to open settings, or right-click it for quick controls. If the icon is hidden, expand the taskbar’s tray overflow. Launching the app again opens settings for the running copy.
+- **Portable EXE** · Put the file in its own writable folder and double-click it. You can take the EXE and its `data\` folder with you.
+- **Online Setup** · Run Setup and choose whether to add a desktop shortcut. Setup needs internet access to fetch the matching ZIP from GitHub. It checks the file size and SHA-256 before installing to `%LOCALAPPDATA%\Programs\Sidestep-Rust`. Open **Sidestep** from Start. The app can run offline after installation.
+- **Portable ZIP** · Extract everything to a writable folder and run **Sidestep.exe**. Keep `Sidestep.portable` beside it so your preferences and pets stay in the same folder.
+
+Pip starts near the bottom right. Left-click the tray icon to open settings, or right-click it for quick controls. If the icon is hidden, expand the taskbar’s tray overflow. Launching another copy opens settings for the running copy. Quit first to switch between portable and installed versions.
 
 **Done** closes settings and leaves your pet running. **Hide pet** temporarily hides the overlay. **Quit Sidestep** in the tray exits the app.
+
+## Start with Windows
+
+Click **Run at startup** at the bottom left of either settings tab. The switch is off by default. Turn it on to start the pet and tray icon at Windows sign-in with the settings window closed. Turn it off to remove the sign-in shortcut. The separate **Check on startup** option in the tray controls update checks.
+
+The switch adds a shortcut to this exact copy of Sidestep in your Windows Startup folder. The shortcut stays on this PC when you copy a portable profile. Keep the EXE in a stable location, and switch this off before moving or deleting it. To change copies, switch it off in the old copy first. If the old copy is gone, press **Win+R**, enter `shell:startup` and check the target of **Sidestep** before removing a stale shortcut.
+
+If the pet still doesn't start at sign-in, check **Windows Settings → Apps → Startup**. Windows can disable a shortcut separately. If a desktop shortcut named Sidestep already exists, Setup leaves it alone. You can open the new copy from **Start → Sidestep**.
 
 ## Put Pip where you want
 
@@ -44,16 +67,17 @@ Open **Agents**, turn on **Activity labels** and click **Working** under **Try a
 
 1. Choose **Connect** beside Codex, Claude Code or Antigravity. Check the file path in the confirmation. Sidestep backs up an existing settings file beside the original before editing it.
 2. Review any new commands in your coding tool. In [Codex Desktop](https://learn.chatgpt.com/docs/hooks) open **Settings → Hooks**. In Codex CLI use `/hooks`. Review and trust only the commands you recognize. Reload the client if needed and submit a fresh prompt.
-3. Keep Sidestep running in the same Windows session. Built-in connections invoke `Sidestep.exe --signal` with a client and a fixed state. They ignore prompt content and need neither Node.js nor the local API.
+3. Keep Sidestep running in the same Windows session. Built-in connections call the app with `--signal`, a client and a fixed state. They ignore prompt content and need neither Node.js nor the local API. For the single-file build, keep the original filename or use `Sidestep.exe` so the connection can recognize it.
 
 **Why is my pet quiet during a long task?** A Codex prompt sends one working event. The caption fades after 5.5 seconds. The animation returns to idle after five minutes without a new signal. Individual tool calls do not renew it. Approval, interruption and completion send separate events. A custom pet can also fall back to idle if it has no matching animation.
 
-If you see **Hooks added** but no reaction, try the preview with Pip first. Then run this from the extracted folder in PowerShell while Sidestep is open.
+If you see **Hooks added** but no reaction, try the preview with Pip first. Then run this in PowerShell while Sidestep is open. Set `$app` to the path of the running EXE. For a portable copy, open PowerShell in its folder and use `'.\Sidestep-Portable-win-x64.exe'` or `'.\Sidestep.exe'`.
 
 ```powershell
-.\Sidestep.exe --signal codex working
+$app = "$env:LOCALAPPDATA\Programs\Sidestep-Rust\Sidestep.exe"
+& $app --signal codex working
 Start-Sleep -Seconds 3
-.\Sidestep.exe --signal codex done
+& $app --signal codex done
 ```
 
 If these signals work, check the client’s hook review status and executable path. If only the preview works, check that `Reactions` in your settings is enabled. The preview bypasses this setting. **Hooks added** confirms the configuration entries exist. Only the client can confirm they ran.
@@ -83,11 +107,18 @@ Changes save automatically. Quit the app before manually changing `preferences.j
 
 | Mode | Where to find preferences, pets and updates |
 | --- | --- |
-| `Sidestep.portable` beside the EXE | `data\` in the extracted folder |
-| No marker file | `%LOCALAPPDATA%\Sidestep-Rust\` |
+| Single portable EXE | `data\` beside the EXE, no marker needed |
+| Portable ZIP with `Sidestep.portable` beside `Sidestep.exe` | `data\` in the extracted folder |
+| Setup or standard build without the marker | `%LOCALAPPDATA%\Sidestep-Rust\` |
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **Tray → Updates → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-When a newer version appears, choose **Update to … → Download portable ZIP**. After the SHA-256 check succeeds, choose **Show downloaded ZIP**. Sidestep never runs the download. Back up `data\`, quit the app, then extract the verified files into the same folder, keeping your data. The portable archive does not contain a profile.
+When a newer version appears, the app can download and verify the **portable ZIP**. It never runs the download. Quit Sidestep and back up the profile listed above before updating.
 
-**Moving or removing Sidestep** · Disconnect any linked agents first so they stop calling the old path. Quit, then move the folder or delete the portable copy when you no longer need its data. Reconnect agents after moving. In standard mode your AppData profile stays separate.
+- **Portable EXE** · Download and verify the new single EXE from Releases. Replace the old EXE in place and keep `data\`.
+- **Installed app** · Download and verify the new Setup from Releases, then run it. Keep the portable ZIP and marker out of the installation folder.
+- **Portable ZIP** · Choose **Update to … → Download portable ZIP**, then **Show downloaded ZIP** before quitting. Extract the verified files into the same folder, keeping `data\`.
+
+## Move or remove Sidestep
+
+Turn off **Run at startup** before moving a copy. Disconnect linked agents so they stop calling the old path, then quit. For a portable copy, move or delete the app folder. Reconnect agents after moving. For an installed copy, open **Windows Settings → Apps → Installed apps**, find **Sidestep** and select **Uninstall**. Uninstall removes the sign-in shortcut for that copy. Your profile stays in `%LOCALAPPDATA%\Sidestep-Rust\` for future installs.

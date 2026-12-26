@@ -13,7 +13,9 @@ use std::{
 const LIMIT: usize = 512 * 1024;
 pub const PORT: u16 = 47321;
 pub fn data_root(exe_dir: &Path) -> Result<PathBuf, String> {
-    if exe_dir.join("Sidestep.portable").is_file() {
+    // The single-file download stays portable even if a browser renames it.
+    // The regular binary still supports both installed and marker-based use.
+    if cfg!(feature = "standalone") || exe_dir.join("Sidestep.portable").is_file() {
         Ok(exe_dir.join("data"))
     } else {
         env::var_os("LOCALAPPDATA")
@@ -314,6 +316,26 @@ impl Save {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+    #[test]
+    fn standalone_uses_local_data_without_marker() {
+        let dir = crate::test_directory("portable");
+        let local = dir.join("data");
+        if cfg!(feature = "standalone") {
+            assert_eq!(data_root(&dir).unwrap(), local);
+        } else if let Some(base) = env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+            assert_eq!(
+                data_root(&dir).unwrap(),
+                PathBuf::from(base).join("Sidestep-Rust")
+            );
+        } else {
+            assert!(data_root(&dir).is_err());
+        }
+        fs::write(dir.join("Sidestep.portable"), "").unwrap();
+        assert_eq!(data_root(&dir).unwrap(), local);
+        assert!(!local.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn github_default_respects_offline_profiles() {
         let fresh = Preferences::default();

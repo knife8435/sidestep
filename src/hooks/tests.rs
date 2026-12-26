@@ -15,7 +15,13 @@ impl Fixture {
         let root = std::env::temp_dir().join(format!("Sidestep-Hooks-{}", unique().unwrap()));
         fs::create_dir(&root).unwrap();
         let path = root.join("client").join("nested").join("settings.json");
-        let exe = root.join("Pet & Play (A) O'Brien 猫").join("Sidestep.exe");
+        let exe = root
+            .join("Pet & Play (A) O'Brien 猫")
+            .join(if cfg!(feature = "standalone") {
+                "Sidestep-Portable-win-x64.exe"
+            } else {
+                "Sidestep.exe"
+            });
         Self { root, path, exe }
     }
 
@@ -107,6 +113,25 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
                 format!("\"{path}\" --signal {agent} {state}")
             );
             assert!(hook.get("args").is_none());
+        }
+    }
+}
+
+#[test]
+fn hook_executable_names_match_the_distribution() {
+    for agent in AGENTS {
+        let folder = Path::new(r"C:\Desktop pets");
+        assert!(executable(agent, &folder.join("SIDESTEP.EXE")).is_ok());
+        assert_eq!(
+            executable(agent, &folder.join("Sidestep-Portable-win-x64.EXE")).is_ok(),
+            cfg!(feature = "standalone")
+        );
+        for name in [
+            "Sidestep-Portable-win-x64 (1).exe",
+            "Other.exe",
+            "Sidestep.cmd",
+        ] {
+            assert!(executable(agent, &folder.join(name)).is_err());
         }
     }
 }
@@ -340,7 +365,7 @@ fn blank_unsupported_or_locked_files() {
 fn quoted_paths_and_parallel_calls() {
     let f = Fixture::new();
     for component in ["%HOME%", "$HOME", "my!name", "my\x60name"] {
-        let candidate = f.root.join(component).join("Sidestep.exe");
+        let candidate = f.root.join(component).join(f.exe.file_name().unwrap());
         for agent in ["codex", "antigravity"] {
             assert!(change(agent, &f.path, &candidate, true).is_err());
         }

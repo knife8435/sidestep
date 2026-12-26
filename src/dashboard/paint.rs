@@ -531,24 +531,14 @@ impl Ui {
                 Rect(24, 502, 272, 46),
                 WRAP,
             );
-        } else if self.agents {
-            ink.dot(c.green, 30., 526., 3.5);
+        } else if let Some(Rect(x, y, w, h)) = self.area(Startup) {
+            self.toggle(ink, Startup, self.view.run_at_startup);
             ink.text(
-                "Optional connections. No key required.",
-                13,
-                0,
-                c.muted,
-                Rect(44, 508, 252, 36),
-                LEFT,
-            );
-        } else {
-            ink.icon("move", 34., 526., c.muted, 0.94);
-            ink.text(
-                "Shift or Alt + drag to set pet home.",
-                13,
-                0,
-                c.muted,
-                Rect(54, 509, 242, 34),
+                "Run at startup",
+                14,
+                1,
+                if self.over(Startup) { c.green } else { c.text },
+                Rect(x + 58, y, w - 58, h),
                 LEFT,
             );
         }

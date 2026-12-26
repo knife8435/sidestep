@@ -214,6 +214,7 @@ pub enum Control {
     Sample(usize),
     Other,
     Notice,
+    Startup,
     Theme(usize),
     Quit,
     Done,
@@ -340,7 +341,9 @@ impl Ui {
                 hit(Dock(i), Rect(409 + 108 * i, 422, 108, 35));
             }
         }
-        if !self.notice.is_empty() {
+        if self.notice.is_empty() {
+            hit(Startup, Rect(19, 508, 166, 36));
+        } else {
             hit(Notice, Rect(24, 501, 272, 48));
         }
         let mut x = 355;
@@ -384,8 +387,12 @@ impl Ui {
         match control {
             Some(Minimize) => "Minimize",
             Some(Close) => "Close settings and keep the pet running",
-            Some(Scene) if self.view.dodge => "Move near the pet to test a dodge",
-            Some(Scene) => "Turn on Dodge cursor to try a dodge",
+            Some(Scene) if self.view.dodge => {
+                "Move near the preview to test a dodge. Hold Shift or Alt and drag your desktop pet to set its home."
+            }
+            Some(Scene) | Some(Dock(_)) => {
+                "Hold Shift or Alt and drag your desktop pet to set its home."
+            }
             Some(Import) => "Import a ZIP, folder, manifest or sheet   Ctrl+O",
             Some(Entry(i)) => {
                 return self
@@ -406,6 +413,7 @@ impl Ui {
             }
             Some(Endpoint) => "Copy the POST address for local apps",
             Some(Notice) => return self.notice.clone(),
+            Some(Startup) => "Start Sidestep when you sign in to Windows",
             Some(Theme(0)) => "Follow the Windows app theme",
             Some(Theme(1)) => "Use the light theme",
             Some(Theme(2)) => "Use the dark theme",

@@ -479,14 +479,6 @@ impl Ink<'_> {
                 stroke(1.6, &[(-9., 0.), (-9., 3.)]);
                 stroke(1.6, &[(9., 0.), (9., 3.)]);
             }
-            "move" => {
-                stroke(1.5, &[(-8., 0.), (8., 0.)]);
-                stroke(1.5, &[(0., -8.), (0., 8.)]);
-                for sign in [-1., 1.] {
-                    stroke(1.5, &[(sign * 5., -3.), (sign * 8., 0.), (sign * 5., 3.)]);
-                    stroke(1.5, &[(-3., sign * 5.), (0., sign * 8.), (3., sign * 5.)]);
-                }
-            }
             "refresh" => {
                 // Clockwise arc ending at -45 degrees. The head follows the
                 // tangent down and right, leaving the gap below the tip.
