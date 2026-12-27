@@ -248,8 +248,12 @@ impl Board {
         let mut retain_top = false;
         if let Some(i) = existing {
             let old = &mut self.slots[i];
+            retain_top = self.top == Some(old.order);
+            // Coalesce rapid repeats and keep queued sources in place. Once
+            // the active caption fades, a new prompt needs a fresh display.
             if !preview
                 && !approval
+                && (!retain_top || now < old.label_until)
                 && old.event.state == ev.state
                 && old.event.detail == ev.detail
                 && old.event.http == ev.http
@@ -257,7 +261,6 @@ impl Board {
                 old.until = until;
                 return;
             }
-            retain_top = self.top == Some(old.order);
             self.slots.remove(i);
         } else if self.slots.len() >= 48 {
             let (i, lowest) = self

@@ -93,6 +93,270 @@ fn fullscreen_suspends_both_layers_and_preserves_manual_hide() {
 }
 
 #[test]
+fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    a.signal("codex", "waiting");
+    a.tick().unwrap();
+    let home = a.position.point();
+    assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
+    a.grab(home);
+    a.capture.observe(a.time(), true, false);
+    a.tick_with(|| panic!("selector takes precedence")).unwrap();
+    assert!(a.capturing && a.visible && a.drag.is_none());
+    assert!(!visible(&a.pet) && !visible(a.label.as_ref().unwrap()));
+    assert!(a.interval <= 100);
+    a.capture.observe(a.time(), false, true);
+    a.clock -= Duration::from_secs(2);
+    a.tick().unwrap();
+    assert!(!visible(&a.pet));
+    a.capture.observe(a.time(), false, false);
+    a.clock -= Duration::from_millis(350);
+    a.tick_with(|| true).unwrap();
+    assert!(!a.capturing && a.fullscreen && !visible(&a.pet));
+    a.next_fullscreen = 0;
+    a.tick_with(|| false).unwrap();
+    assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
+    assert_eq!(a.position.point().x, home.x);
+    a.capture.observe(a.time(), false, true);
+    a.tick().unwrap();
+    a.action(Action::Toggle);
+    a.tick().unwrap();
+    assert!(!a.visible && !visible(&a.pet));
+    a.action(Action::Toggle);
+    a.capture.observe(a.time(), true, false);
+    a.tick().unwrap();
+    assert!(!visible(&a.pet));
+    a.action(Action::ToggleCapture);
+    a.tick().unwrap();
+    assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
+    a.quit();
+    assert!(!Preferences::load(&fixture.0).hide_during_capture);
+}
+
+#[test]
+fn capture_cancellation_restores_visible_pet_without_replaying_expired_event() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    a.action(Action::ToggleFullscreen);
+    let event =
+        Event::parse(br#"{"source":"build","state":"done","detail":"Passed","ttl_seconds":1}"#)
+            .unwrap();
+    a.receive(event, a.time());
+    a.tick().unwrap();
+    assert!(visible(a.label.as_ref().unwrap()));
+    a.capture.observe(a.time(), false, true);
+    a.tick().unwrap();
+    assert!(!visible(&a.pet));
+    a.clock -= Duration::from_secs(2);
+    a.capture.observe(a.time(), false, false);
+    a.clock -= Duration::from_millis(350);
+    a.tick().unwrap();
+    assert!(visible(&a.pet) && a.current.is_none());
+    assert!(!visible(a.label.as_ref().unwrap()));
+    a.quit();
+}
+
+#[test]
+fn battery_power_message_and_toggle_restore_the_normal_timer() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.options.primary.dodge = false;
+    a.unplugged = true;
+    a.tick().unwrap();
+    assert_eq!(a.interval, 60);
+    a.action(Action::ToggleBatterySaver);
+    a.tick().unwrap();
+    assert_eq!(a.interval, 25);
+    a.action(Action::ToggleBatterySaver);
+    a.tick().unwrap();
+    assert_eq!(a.interval, 60);
+    // The test power source always reports AC. Send only to our test overlay.
+    unsafe {
+        SendMessageW(
+            a.pet.window.0,
+            WM_POWERBROADCAST,
+            PBT_APMPOWERSTATUSCHANGE as usize,
+            0,
+        );
+    }
+    while let Some(n) = native::notice() {
+        a.dispatch(n).unwrap();
+    }
+    a.tick().unwrap();
+    assert!(!a.unplugged);
+    assert_eq!(a.interval, 25);
+    a.action(Action::ToggleBatterySaver);
+    a.quit();
+    assert!(!Preferences::load(&fixture.0).battery_saver);
+}
+
+#[test]
+fn bubble_style_persists_and_obeys_drag_timer_and_expiry() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    a.action(Action::Theme("Light"));
+    a.command(Command::Labels, POINT::default());
+    a.quit();
+    drop(a);
+    let mut a = fixture.app();
+    assert!(!a.options.show_activity && a.options.speech_bubbles);
+    a.signal("codex", "working");
+    a.tick().unwrap();
+    assert!(a.caption.is_none());
+    a.action(Action::ToggleLabels);
+    a.tick().unwrap();
+    let light = a.caption.as_ref().unwrap().pixels.clone();
+    assert_eq!(hit(a.label.as_ref().unwrap()), HTTRANSPARENT as isize);
+    let at = a.position.point();
+    a.grab(at);
+    a.draw_pet(a.time(), 0.01, Some(at), true).unwrap();
+    assert!(!visible(a.label.as_ref().unwrap()));
+    a.release(None);
+    a.action(Action::Theme("Dark"));
+    a.tick().unwrap();
+    assert_ne!(light.as_ref(), a.caption.as_ref().unwrap().pixels.as_ref());
+    a.clock -= Duration::from_secs(6);
+    a.tick().unwrap();
+    assert!(a.current.is_some() && !visible(a.label.as_ref().unwrap()));
+    a.signal("codex", "waiting");
+    a.tick().unwrap();
+    a.clock -= Duration::from_secs(7);
+    a.tick().unwrap();
+    assert!(visible(a.label.as_ref().unwrap()));
+    a.signal("codex", "idle");
+    a.tick().unwrap();
+    assert!(a.current.is_none() && !visible(a.label.as_ref().unwrap()));
+    a.quit();
+}
+
+#[test]
+fn repeat_prompt_native_bubble() {
+    check_repeat_prompt(true, |a| a.signal("codex", "working"));
+}
+
+#[test]
+fn repeat_prompt_http_label() {
+    check_repeat_prompt(false, |a| {
+        let event = Event::parse(
+            br#"{"source":"codex","session":"test","state":"working","detail":"New prompt","ttl_seconds":30}"#,
+        )
+        .unwrap();
+        a.receive(event, a.time());
+    });
+}
+
+fn check_repeat_prompt(bubbles: bool, send: impl Fn(&mut App)) {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles,
+    });
+    send(&mut a);
+    a.tick().unwrap();
+    assert!(visible(a.label.as_ref().unwrap()));
+    let first = a.current.clone().unwrap();
+    a.clock -= Duration::from_millis(100);
+    send(&mut a);
+    a.tick().unwrap();
+    let duplicate = a.current.as_ref().unwrap();
+    assert_eq!(duplicate.order, first.order);
+    assert_eq!(duplicate.label_until, first.label_until);
+    assert!(duplicate.until > first.until);
+
+    a.clock -= Duration::from_secs(6);
+    a.tick().unwrap();
+    assert!(a.current.is_some() && !visible(a.label.as_ref().unwrap()));
+    send(&mut a);
+    a.tick().unwrap();
+    assert!(visible(a.label.as_ref().unwrap()), "repeat remained hidden");
+    assert!(a.current.as_ref().unwrap().until >= first.until + 6000);
+    a.quit();
+}
+
+#[test]
+fn bubbles_use_all_native_agent_ids_and_custom_http_sources() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    a.action(Action::Theme("Dark"));
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    for (index, source) in AGENTS.iter().enumerate() {
+        // Match --signal without contacting another Sidestep instance.
+        for state in ["working", "waiting", "failed", "done", "idle"] {
+            let id = activity::SIGNALS.iter().position(|&s| s == state).unwrap();
+            unsafe {
+                SendMessageW(a.receiver.0, native::SIGNAL, index + 1, (id + 1) as isize);
+            }
+            while let Some(n) = native::notice() {
+                a.dispatch(n).unwrap();
+            }
+            a.tick().unwrap();
+            if state == "idle" {
+                assert!(!visible(a.label.as_ref().unwrap()));
+            } else {
+                let current = a.current.as_ref().unwrap();
+                assert_eq!(current.event.source, *source);
+                assert_eq!(current.event.state, activity::state(state).unwrap());
+                assert!(a.caption.is_some() && visible(a.label.as_ref().unwrap()));
+            }
+        }
+    }
+    let custom =
+        Event::parse(br#"{"source":"my-tool","state":"thinking","detail":"Reading the project"}"#)
+            .unwrap();
+    a.receive(custom, a.time());
+    a.tick().unwrap();
+    assert_eq!(a.current.as_ref().unwrap().label, "My-tool  ·  Thinking");
+    assert!(visible(a.label.as_ref().unwrap()));
+    a.quit();
+}
+
+#[test]
+fn petdex_confirmation_cancel_and_worker_failure_keep_the_previous_pet() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut a = fixture.app();
+    let link = petdex::Link::parse("https://petdex.dev/pets/cloud-cat?share=ignored").unwrap();
+    a.paste_pet(Ok(link), |_, _, prompt| {
+        assert!(prompt.contains("cloud-cat") && !prompt.contains("ignored"));
+        false
+    });
+    a = a.run_dialogs();
+    assert!(a.pet_download.is_none());
+    a.download_pet(|| Err("Petdex offline"));
+    a.paste_pet(Err("no text"), |_, _, _| panic!("already downloading"));
+    assert!(a.failure.as_deref().unwrap().contains("in progress"));
+    dispatch_worker(&mut a, native::PETDEX);
+    assert_eq!(a.failure.as_deref(), Some("Petdex offline"));
+    assert!(a.pet_download.is_none());
+    assert_eq!(a.options.primary.pet, "pip");
+    assert_eq!(a.library.pets.len(), 1);
+    a.quit();
+}
+
+#[test]
 fn update_requires_confirmation_and_saved_preferences() {
     use std::os::windows::fs::OpenOptionsExt;
     let _ole = native::Apartment::start().unwrap();
@@ -302,6 +566,10 @@ fn listener_channel_and_rebind() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();
     let mut a = fixture.app();
+    a.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
     let port = TcpListener::bind(("127.0.0.1", 0))
         .unwrap()
         .local_addr()
@@ -327,6 +595,8 @@ fn listener_channel_and_rebind() {
     dispatch_worker(&mut a, native::FEED);
     a.tick().unwrap();
     assert_eq!(a.current.as_ref().unwrap().event.state.id, "needs_approval");
+    assert_eq!(a.current.as_ref().unwrap().event.detail, "Confirm");
+    assert!(a.caption.as_ref().unwrap().height as f64 > 60. * a.position.area.scale);
     assert!(visible(a.label.as_ref().unwrap()));
     a.action(Action::ToggleApi);
     assert!(!a.options.local_api && a.feed.is_none());
@@ -434,7 +704,7 @@ fn tray_menu_keeps_activity_and_animation_live() {
     let previous = app.last;
     app.dispatch(Notice::Tray(at)).unwrap();
     unsafe {
-        assert_ne!(PostMessageW(h, WM_APP + 721, 1, 1), 0);
+        assert_ne!(PostMessageW(h, native::SIGNAL, 1, 1), 0);
         assert_ne!(SetTimer(h, 42, 1100, Some(end)), 0);
     }
     app = app.run_dialogs();

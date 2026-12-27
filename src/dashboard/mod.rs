@@ -10,7 +10,7 @@ pub(crate) mod theme;
 mod window;
 
 use crate::sprites::{Book, PetEntry};
-pub use ink::caption;
+pub use ink::{bubble, caption};
 use std::path::PathBuf;
 pub use theme::is_dark;
 use windows_sys::Win32::Foundation::HWND;
@@ -29,16 +29,17 @@ pub struct View {
     pub dock: i32,
     pub run_at_startup: bool,
     pub auto_hide: bool,
+    pub hide_capture: bool,
+    pub battery_saver: bool,
     pub hotkeys: [String; 2],
     pub hotkey_conflicts: [bool; 2],
     pub theme: String,
     pub labels: bool,
+    pub speech_bubbles: bool,
     pub listening: bool,
     pub port: u16,
     pub linked: [bool; 3],
-    pub state: String,
-    pub label: String,
-    pub animation: String,
+    pub activity: Option<crate::activity::Activity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +50,11 @@ pub enum Action {
     ToggleDodge,
     ToggleStartup,
     ToggleFullscreen,
+    ToggleCapture,
+    ToggleBatterySaver,
     SetHotkey(usize, String),
     ToggleLabels,
+    SetActivityStyle { labels: bool, bubbles: bool },
     ToggleApi,
     SetSpace(i32),
     SetSpeed(i32),

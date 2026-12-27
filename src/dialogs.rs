@@ -94,6 +94,51 @@ pub fn folder(hwnd: HWND) -> Option<PathBuf> {
         )))
     }
 }
+// Called only when the user picks Paste Petdex link. Never read other formats
+// or keep arbitrary clipboard text beyond this call.
+pub fn pasted_pet(hwnd: HWND) -> Result<crate::petdex::Link, &'static str> {
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return Err("Clipboard unavailable. Please try again.");
+        }
+        let data = GetClipboardData(CF_UNICODETEXT as u32);
+        let result = if data.is_null() {
+            None
+        } else {
+            let len = (GlobalSize(data) / 2).min(2049);
+            let ptr = GlobalLock(data).cast::<u16>();
+            if ptr.is_null() {
+                None
+            } else {
+                let link = parse_clipboard(std::slice::from_raw_parts(ptr, len));
+                GlobalUnlock(data);
+                link
+            }
+        };
+        CloseClipboard();
+        result.ok_or("Copy a pet page link from petdex.dev/pets/ and try again.")
+    }
+}
+
+fn parse_clipboard(words: &[u16]) -> Option<crate::petdex::Link> {
+    let end = words.iter().position(|&c| c == 0)?;
+    let text = String::from_utf16(&words[..end]).ok()?;
+    crate::petdex::Link::parse(&text)
+}
+
+#[test]
+fn petdex_clipboard_requires_terminated_unicode_text() {
+    assert_eq!(
+        parse_clipboard(&wide(" https://petdex.dev/pets/cloud-cat/ "))
+            .unwrap()
+            .slug(),
+        "cloud-cat"
+    );
+    assert!(parse_clipboard(&[0xd800, 0]).is_none());
+    assert!(parse_clipboard(&[65]).is_none());
+    assert!(parse_clipboard(&wide("unrelated clipboard text")).is_none());
+}
+
 pub fn copy(hwnd: HWND, content: &str) -> bool {
     let text = wide(content);
     // SetClipboardData takes ownership only on success.
@@ -140,6 +185,7 @@ pub fn show_other(hwnd: HWND, endpoint: &str) -> Option<bool> {
 }
 pub fn help(hwnd: HWND) {
     message(hwnd,"Import a pet","Drop a ZIP, pack folder, animated GIF or WebP, or a folder of PNG frames on this window. You can also pick a manifest or an 8 × 9 or 8 × 11 PNG or WebP sheet.\r\n\r\n\
+        To import from Petdex, copy the pet page address, then choose Import → Paste Petdex link. You can also import the downloaded ZIP.\r\n\r\n\
         Codex and Petdex use pet.json. Claude Code community packs from CodePets use pack.json and one or more sheets. Account-bound buddies need a separate sprite export.\r\n\r\n\
         Sidestep only keeps the manifest and sprite images. Your originals stay in place.",MB_OK|MB_ICONINFORMATION);
 }

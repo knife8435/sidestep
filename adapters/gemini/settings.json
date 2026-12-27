@@ -1,0 +1,19 @@
+{
+  "hooks": {
+    "BeforeAgent": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" gemini", "timeout": 1500 }] }
+    ],
+    "BeforeTool": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" gemini", "timeout": 1500 }] }
+    ],
+    "AfterTool": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" gemini", "timeout": 1500 }] }
+    ],
+    "Notification": [
+      { "matcher": "ToolPermission", "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" gemini", "timeout": 1500 }] }
+    ],
+    "AfterAgent": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" gemini", "timeout": 1500 }] }
+    ]
+  }
+}

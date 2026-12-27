@@ -6,7 +6,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-fn covers_monitor(info: &WINDOWINFO, screen: &RECT) -> bool {
+pub(crate) fn covers_monitor(info: &WINDOWINFO, screen: &RECT) -> bool {
     let style = info.dwStyle;
     let client = info.rcClient;
     style & (WS_VISIBLE | WS_MINIMIZE | WS_CHILD) == WS_VISIBLE
@@ -31,15 +31,20 @@ fn desktop(class: &[u16]) -> bool {
 }
 
 pub fn active() -> bool {
-    // App tests supply synthetic visibility transitions, never the user's
-    // current foreground app.
+    foreground_owner().is_some()
+}
+
+// The Snipping Tool editor and its region selector can be in the same
+// process. Only the latter covers a monitor with its client area.
+pub(crate) fn foreground_owner() -> Option<u32> {
+    // Tests supply synthetic visibility transitions, never the user's app.
     if cfg!(test) {
-        return false;
+        return None;
     }
     unsafe {
         let window = GetForegroundWindow();
         if window.is_null() || window == GetDesktopWindow() || window == GetShellWindow() {
-            return false;
+            return None;
         }
         let mut info = WINDOWINFO {
             cbSize: size_of::<WINDOWINFO>() as u32,
@@ -55,15 +60,16 @@ pub fn active() -> bool {
             || GetMonitorInfoW(handle, &mut monitor) == 0
             || !covers_monitor(&info, &monitor.rcMonitor)
         {
-            return false;
+            return None;
         }
         let mut pid = 0;
         let mut class = [0u16; 64];
         let len = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-        len > 0
+        (len > 0
             && !desktop(&class[..len as usize])
             && GetWindowThreadProcessId(window, &mut pid) != 0
-            && pid != std::process::id()
+            && pid != std::process::id())
+        .then_some(pid)
     }
 }
 

@@ -8,6 +8,16 @@ Drop a file or folder on Sidestep’s settings window, or choose **Import**. Sid
 - A folder of PNG frames plays in natural filename order, so `frame2.png` precedes `frame10.png`. For multiple states, use subfolders such as `idle/`, `flee/` and `working/`.
 - A standard Codex/Petdex PNG or still WebP sheet uses an 8 × 9 or 8 × 11 grid. Sidestep reads the first nine rows.
 
+## Import from Petdex
+
+1. Choose **Browse Petdex** and open a pet in the [gallery](https://petdex.dev/).
+2. Copy the pet page address, such as `https://petdex.dev/pets/boba`.
+3. In Sidestep, choose **Import → Paste Petdex link**. Check the pet name in the confirmation and choose **Yes** to download, validate and select the pet.
+
+Sidestep reads clipboard text only when you choose that command. It recognizes HTTPS pet pages under `/pets/` and `/zh/pets/` on `petdex.dev`. It ignores query strings and fragments. Only after confirmation does it fetch the [public catalog](https://assets.petdex.dev/manifests/petdex-v1.json) and a matching ZIP from `assets.petdex.dev`. Direct download links and redirects are rejected.
+
+The usual pack limits apply. Sidestep keeps a local copy of the manifest and referenced artwork. You can use it offline. If a link is unavailable or the catalog changes, download a compatible ZIP yourself and choose **Import → Choose a file**. Respect the creator’s terms for each pet.
+
 ## Custom packs
 
 Put a UTF-8 `pet.json` beside the images. Import that file, its folder, or a ZIP or `.pet` containing the folder. Only `idle` needs visible frames. Omit states you do not have.

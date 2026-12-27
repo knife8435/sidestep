@@ -108,6 +108,25 @@ impl Monitor {
             y: point.y.clamp(self.top + half, self.bottom - side + half),
         }
     }
+    /// Overlay origin and pointer direction for a caption near a pet.
+    pub fn caption(&self, pet: POINT, side: i32, width: i32, height: i32) -> (POINT, bool) {
+        let w = width.min(self.right - self.left);
+        let h = height.min(self.bottom - self.top);
+        let x = (pet.x + (side - w) / 2)
+            .min(self.right - w - 2)
+            .max(self.left + 2)
+            .min(self.right - w);
+        let above = pet.y - h - 1;
+        let below = above < self.top && self.bottom - pet.y - side > pet.y - self.top;
+        let y = if below { pet.y + side + 1 } else { above };
+        (
+            POINT {
+                x,
+                y: y.clamp(self.top, self.bottom - h),
+            },
+            below,
+        )
+    }
     pub fn save_drop(&self, profile: &mut Profile, at: POINT) {
         profile.screen = self.name.clone();
         profile.dock = 3;
@@ -167,6 +186,24 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bubble_flips_and_clamps_on_secondary_monitor() {
+        let screen = Monitor {
+            name: String::new(),
+            left: -1600,
+            right: -100,
+            top: -80,
+            bottom: 760,
+            scale: 1.0,
+        };
+        let (at, below) = screen.caption(POINT { x: -1600, y: -77 }, 100, 230, 72);
+        assert!(below && at.x == -1598 && at.y == 24);
+        let (at, below) = screen.caption(POINT { x: -200, y: 660 }, 100, 230, 72);
+        assert!(!below && at.x == -332 && at.y == 587);
+        let (at, _) = screen.caption(POINT { x: -200, y: 660 }, 100, 3000, 1800);
+        assert_eq!((at.x, at.y), (-1600, -80));
+    }
     #[test]
     fn drag_clamp_and_dpi_restore() {
         let mut p = Profile::default();

@@ -286,7 +286,11 @@ impl Panel {
 
     fn theme(&self) {
         let colors = Palette::new(is_dark(&self.ui.borrow().view.theme));
-        self.ui.borrow_mut().colors = colors;
+        {
+            let mut ui = self.ui.borrow_mut();
+            ui.colors = colors;
+            ui.sync_bubble();
+        }
         if let Some(tip) = &self.tooltip {
             tip.style(colors);
         }
@@ -310,7 +314,14 @@ impl Panel {
                 .iter()
                 .map(|p| &p.id)
                 .ne(view.pets.iter().map(|p| &p.id));
+            let refresh = ui.view.labels != view.labels
+                || ui.view.speech_bubbles != view.speech_bubbles
+                || ui.view.activity.as_ref().map(|a| a.order)
+                    != view.activity.as_ref().map(|a| a.order);
             ui.view = view;
+            if refresh && !restyle {
+                ui.sync_bubble();
+            }
             if selected {
                 ui.idle = None;
                 ui.current = None;
@@ -431,8 +442,11 @@ impl Panel {
         let key = match demo.motion.direction {
             1 => "right",
             -1 => "left",
-            _ if ui.view.animation.is_empty() => "idle",
-            _ => &ui.view.animation,
+            _ => ui
+                .view
+                .activity
+                .as_ref()
+                .map_or("idle", |a| a.event.state.clip),
         };
         let frame = demo.playback.at(book, key, now);
         let center = demo.motion.x.round_ties_even() as i32;
@@ -702,6 +716,8 @@ impl Panel {
             Track(_) => {}
             Dock(d) => self.emit(Action::Dock(d)),
             Fullscreen => self.emit(Action::ToggleFullscreen),
+            HideCapture => self.emit(Action::ToggleCapture),
+            BatterySaver => self.emit(Action::ToggleBatterySaver),
             Shortcut(i) => {
                 self.notify("", false);
                 let mut ui = self.ui.borrow_mut();
@@ -718,7 +734,11 @@ impl Panel {
                 self.invalidate();
             }
             CancelRecording => self.cancel_recording(),
-            Labels => self.emit(Action::ToggleLabels),
+            ActivityOff | Labels | Bubbles => self.emit(Action::SetActivityStyle {
+                labels: item != ActivityOff,
+                bubbles: item == Bubbles
+                    || (item == ActivityOff && self.ui.borrow().view.speech_bubbles),
+            }),
             Connect(i) => self.emit(Action::Connect(i)),
             Endpoint => self.emit(Action::CopyEndpoint),
             Api => self.emit(Action::ToggleApi),

@@ -1,31 +1,63 @@
-# Optional Sidestep adapters
+# Sidestep adapters for Windows
 
-Sidestep runs on its own. Its built-in **Agents** connections use native Windows signals and need no HTTP listener or Node.js. Use the examples below for an HTTP integration. Pick one method per client to avoid duplicate events.
+**Choose one connection per client.** Sidestep’s **Agents → Connect** uses native Windows signals for Codex, Claude Code and Antigravity. Those connections work with the local API off. The optional presets below use HTTP for more lifecycle events and short speech bubble messages.
 
-Enable **Agents → Local API** first. Its default is `POST http://127.0.0.1:47321/state` with `Content-Type: application/json`. Click the port number to change `LocalApiPort` and set `SIDESTEP_PORT` to the same number in the sending process. The scripts only address IPv4 loopback.
+## Set up one HTTP preset
 
-## Quick check from PowerShell
-
-This sends a two-second status and prints the HTTP reply. Keep details suitable for display on the desktop.
+1. Keep this entire `adapters` folder at a stable path, such as `C:\Sidestep\adapters`. Make sure the client can run Node.js 18 or newer. No npm install is needed.
+2. In Sidestep enable **Agents → Local API**. It starts off. Choose **Activity → Bubbles** and try **Waiting**. The default URL is `http://127.0.0.1:47321/state`. For a different port, set `SIDESTEP_PORT` to the same number in the environment of the client before launching it.
+3. Run a preview from the folder containing `adapters`. Replace `codex` with another name from the table to select that preset. The preview prints JSON with the local path filled in, or a command for Aider. It never opens or writes a client profile.
 
 ```powershell
-'{"source":"build","state":"working","detail":"Running tests","ttl_seconds":2}' |
-  curl.exe -q --silent --show-error --noproxy '*' --max-time 1 --header 'Content-Type: application/json' --data-binary '@-' http://127.0.0.1:47321/state
+node .\adapters\preset.cjs codex
 ```
 
-Use any of `idle`, `flee`, `thinking`, `working`, `needs_approval`, `interrupted`, `error` or `done`. Optional `ttl_seconds` is a number over 0 through 3600. Omit it for the state default. Use `session` to separate jobs from one source. An `idle` event clears its matching source and session.
+| Preview name | Windows setup and payload reference | Coverage |
+| --- | --- | --- |
+| `codex` | [Codex CLI and local desktop](HOOKS.md#codex-cli-and-desktop) | Prompt, model attempts, tools, approval, interruption, stop |
+| `claude` | [Claude Code](HOOKS.md#claude-code) | Prompt, tools, approval, interruption, stop and failures |
+| `antigravity` | [Google Antigravity](HOOKS.md#google-antigravity) | Model calls, tools, input requests and termination reasons |
+| `gemini` | [Gemini CLI](HOOKS.md#gemini-cli) | Prompt, tools, tool permission and completion |
+| `copilot` | [GitHub Copilot CLI](OTHER-HARNESSES.md#github-copilot-cli) | Prompt, tool results, errors and agent stop |
+| `aider` | [Aider](OTHER-HARNESSES.md#aider) | Ready for input only |
 
-## Shell and command hooks
+Back up the target file. Review the preview and **merge** the event arrays at the linked path. Preserve other handlers. Avoid pasting duplicate JSON keys or redirecting the preview over a settings file. If switching from a native connection, disconnect that copy first. Check older Sidestep paths and remove only entries you recognize. Review new commands in the client and start a fresh local session. To undo, remove only the added commands or omit the Aider flags.
 
-From the project root, use `node adapters/notify.cjs build working 10` on Windows or Unix, or `sh adapters/notify.sh build done` in a POSIX shell with curl. The Node script takes a source, state and optional lifetime in seconds. The shell script takes only the first two. Both ignore stdin, send silently, and give up after 250 ms of network time. A successful exit does not confirm display.
+## What reaches the pet
 
-The Node examples use the standard library only and require Node.js 18 or newer. No installation script edits your client settings.
+`hook.cjs` reads one JSON object from stdin except for Aider. It sends a single HTTP POST with `source`, `state`, a fixed `detail` and `ttl_seconds`. If a session ID is available it sends a short hash in `session` to separate parallel jobs. It does not forward original IDs, prompts, tool arguments, results, paths or error text. It writes no logs and makes no permission decisions.
 
-1. Replace `C:/Sidestep/adapters/` in the chosen template with a stable absolute path. Keep the quotes around the script path. Use a path without shell expansion characters and make sure your client can run `node`.
-2. Merge the desired event entries into the existing `hooks` object, preserving other settings. [Codex CLI](codex/hooks.json) targets `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). [Claude Code](claude/settings.json) targets `$CLAUDE_CONFIG_DIR/settings.json` (default `~/.claude/settings.json`).
-3. Review the commands in the client, approve them if prompted, and reload the client. Remove only those entries to disconnect.
+| Trigger | Example detail | State | TTL in seconds |
+| --- | --- | --- | ---: |
+| Prompt | Starting a turn | `working` | 300 |
+| Tool start | Using a tool | `working` | 120 |
+| Model call | Planning the next step | `thinking` | 120 |
+| Tool result | Reviewing the result | `thinking` | 90 |
+| Background work | Finishing background work | `working` | 90 |
+| Approval or input | Waiting for permission | `needs_approval` | 120 |
+| Failure | Tool failed | `error` | 7 |
+| Interruption or limit | Turn cancelled | `interrupted` | 6 |
+| Stop or ready | Turn finished | `done` | 5 |
 
-Both command templates request asynchronous execution. Check that your client version supports the listed events and omit unsupported entries. The samples map prompt submission to working, permission requests to needs approval, interruption to interrupted, and completion to done. Claude's stop failure maps to error. The commands send fixed codes and never forward hook input.
+The TTL controls activity lifetime. The desktop text usually fades after 5.5 seconds, or up to 18 seconds for approval. A later update can replace it sooner. The listener accepts unauthenticated requests only on IPv4 loopback. Keep the sender and Sidestep on the same machine. Remote services cannot use their own loopback address to reach your pet.
+
+Hooks request asynchronous execution where available. A synchronous client may briefly wait for Node startup and delivery. The receiver limits stdin to 2 MiB and 350 ms, and caps the HTTP exchange at 100 ms. The destination is always `127.0.0.1` without proxies or redirects. Invalid JSON, unsupported event names and unavailable listeners are silent no-ops with exit code 0. Gemini receives a neutral `{}` on stdout. The other presets output nothing.
+
+## Check the connection
+
+On your own test profile with the listener enabled, send this example from PowerShell. The hook exits silently even if delivery fails.
+
+```powershell
+'{"hook_event_name":"UserPromptSubmit","session_id":"example","prompt":"demo"}' | node .\adapters\hook.cjs codex
+Start-Sleep -Seconds 3
+'{"hook_event_name":"Stop","session_id":"example","stop_hook_active":false}' | node .\adapters\hook.cjs codex
+```
+
+If nothing appears, test the [raw HTTP request](../docs/USAGE.md#send-a-local-event). A successful raw request but no hook activity suggests checking Node availability, the script path, the client's port environment and active hook definitions. A working synthetic event confirms the adapter path only. Try a real local turn to verify that the client invokes the command.
+
+## Generic notifications
+
+For a fixed status without parsing stdin, run `node adapters/notify.cjs build working 10` or the existing `sh adapters/notify.sh build done` with a POSIX shell and curl. Both are silent and use a 250 ms network deadline. See the [local API contract](../docs/USAGE.md#send-a-local-event) for states and session expiry.
 
 ## MCP over stdio
 

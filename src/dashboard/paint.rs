@@ -125,18 +125,22 @@ impl Ui {
             self.pixel_art,
         );
         ink.outline(0x3231684f, 1., SCENE, 16);
-        if !self.view.label.is_empty() {
-            let width =
-                (44 + (self.view.label.encode_utf16().count() as f64 * 6.7) as i32).min(298);
+        if let Some(frame) = &self.preview_bubble {
+            let h = (top + size / 6 - 84).clamp(40, 57);
+            let w = frame.width * h / frame.height;
+            let x = (self.center - w / 2).clamp(32, 352 - w);
+            ink.frame(frame, Rect(x, 84, w, h), false);
+        } else if let Some(active) = self.view.activity.as_ref().filter(|_| self.view.labels) {
+            let width = (44 + (active.label.encode_utf16().count() as f64 * 6.7) as i32).min(298);
             ink.fill(0xeb1b2e2b, Rect(192 - width / 2, 87, width, 27), 14);
             ink.dot(
-                accent(&self.view.state),
+                accent(active.event.state.id),
                 (208 - width / 2) as f32,
                 100.5,
                 3.5,
             );
             ink.text(
-                &self.view.label,
+                &active.label,
                 12,
                 1,
                 0xffffffff,
@@ -406,38 +410,40 @@ impl Ui {
 
     fn desktop_controls(&self, ink: &Ink) {
         let c = self.colors;
-        ink.text(
-            "Hide in fullscreen",
-            19,
-            2,
-            c.text,
-            Rect(406, 90, 270, 29),
-            LEFT,
-        );
-        self.toggle(ink, Fullscreen, self.view.auto_hide);
-        ink.text(
-            "Your pet returns when you leave fullscreen\nunless you hid it yourself.",
-            13,
-            0,
-            c.muted,
-            Rect(406, 116, 308, 43),
-            WRAP,
-        );
-        ink.fill(c.line, Rect(406, 168, 330, 1), 0);
+        for (id, title, detail, enabled) in [
+            (
+                Fullscreen,
+                "Hide in fullscreen",
+                "Show your pet again when you leave fullscreen.",
+                self.view.auto_hide,
+            ),
+            (
+                HideCapture,
+                "Hide during screenshots",
+                "Keep your pet out of Snipping Tool captures.",
+                self.view.hide_capture,
+            ),
+            (
+                BatterySaver,
+                "Battery saver",
+                "Use fewer frames and cursor checks on battery.",
+                self.view.battery_saver,
+            ),
+        ] {
+            let Some(Rect(_, y, ..)) = self.area(id) else {
+                continue;
+            };
+            ink.text(title, 15, 1, c.text, Rect(406, y - 4, 276, 24), LEFT);
+            ink.text(detail, 13, 0, c.muted, Rect(406, y + 18, 276, 20), LEFT);
+            self.toggle(ink, id, enabled);
+        }
+        ink.fill(c.line, Rect(406, 239, 330, 1), 0);
         ink.text(
             "Global shortcuts",
             19,
             2,
             c.text,
-            Rect(406, 180, 330, 29),
-            LEFT,
-        );
-        ink.text(
-            "These work even when settings are closed.",
-            13,
-            0,
-            c.muted,
-            Rect(406, 207, 330, 23),
+            Rect(406, 244, 330, 29),
             LEFT,
         );
         for (i, title) in ["Show or hide pet", "Bring pet home"]
@@ -510,14 +516,14 @@ impl Ui {
                 );
             }
         }
-        ink.fill(c.line, Rect(406, 351, 330, 1), 0);
+        ink.fill(c.line, Rect(406, 376, 330, 1), 0);
         if self.recording.is_some() {
             ink.text(
                 "Press a shortcut or choose modifiers first.",
                 13,
                 1,
                 c.text,
-                Rect(406, 361, 330, 26),
+                Rect(406, 377, 330, 25),
                 LEFT,
             );
             for (mask, label) in MODIFIERS {
@@ -564,7 +570,7 @@ impl Ui {
                 } else {
                     c.muted
                 },
-                Rect(406, 431, 330, 26),
+                Rect(406, 438, 330, 26),
                 LEFT,
             );
         } else {
@@ -573,7 +579,7 @@ impl Ui {
                 14,
                 1,
                 c.text,
-                Rect(406, 367, 330, 26),
+                Rect(406, 387, 330, 26),
                 LEFT,
             );
             ink.text(
@@ -581,7 +587,7 @@ impl Ui {
                 13,
                 0,
                 c.muted,
-                Rect(406, 394, 330, 50),
+                Rect(406, 411, 330, 50),
                 WRAP,
             );
         }
@@ -589,23 +595,23 @@ impl Ui {
 
     fn agent_controls(&self, ink: &Ink) {
         let c = self.colors;
-        ink.text(
-            "Activity labels",
-            19,
-            2,
-            c.text,
-            Rect(406, 90, 260, 29),
-            LEFT,
-        );
-        self.toggle(ink, Labels, self.view.labels);
-        ink.text(
-            "Show brief status updates above your pet.",
-            13,
-            0,
-            c.muted,
-            Rect(406, 116, 334, 23),
-            LEFT,
-        );
+        ink.text("Activity", 19, 2, c.text, Rect(406, 90, 95, 29), LEFT);
+        let (style, hint) = if !self.view.labels {
+            (ActivityOff, "Your pet still reacts without showing text.")
+        } else if self.view.speech_bubbles {
+            (Bubbles, "Show updates in speech bubbles above your pet.")
+        } else {
+            (Labels, "Show brief status updates above your pet.")
+        };
+        ink.fill(c.soft, Rect(505, 87, 231, 36), 10);
+        for (id, title) in [
+            (ActivityOff, "Off"),
+            (Labels, "Labels"),
+            (Bubbles, "Bubbles"),
+        ] {
+            self.segment(ink, id, title, id == style);
+        }
+        ink.text(hint, 13, 0, c.muted, Rect(406, 121, 334, 23), LEFT);
         let rows = [
             ("Codex", "terminal", c.text),
             (
@@ -682,7 +688,12 @@ impl Ui {
             let Some(r) = self.area(Sample(i)) else {
                 continue;
             };
-            let active = self.view.state == SAMPLES[i] || self.over(Sample(i));
+            let active = self
+                .view
+                .activity
+                .as_ref()
+                .is_some_and(|a| a.event.state.id == SAMPLES[i])
+                || self.over(Sample(i));
             ink.fill(if active { c.mint } else { c.soft }, r, 9);
             ink.text(
                 title,
@@ -703,6 +714,28 @@ impl Ui {
             LEFT,
         );
         ink.icon("right", 724., 451., c.green, 0.95);
+    }
+
+    fn segment(&self, ink: &Ink, id: super::controls::Control, title: &str, selected: bool) {
+        let Some(Rect(x, y, w, h)) = self.area(id) else {
+            return;
+        };
+        let c = self.colors;
+        if selected || self.over(id) {
+            ink.fill(
+                if selected { c.card } else { c.hover },
+                Rect(x, y + 1, w, h - 2),
+                8,
+            );
+        }
+        ink.text(
+            title,
+            13,
+            1,
+            if selected { c.green } else { c.muted },
+            Rect(x, y, w, h - 1),
+            CENTER,
+        );
     }
 
     fn footer(&self, ink: &Ink) {
@@ -731,25 +764,7 @@ impl Ui {
         ink.text("Theme", 13, 1, c.muted, Rect(304, 508, 48, 36), LEFT);
         ink.fill(c.soft, Rect(352, 508, 198, 36), 10);
         for (i, mode) in THEMES.into_iter().enumerate() {
-            let Some(Rect(x, _, w, _)) = self.area(Theme(i)) else {
-                continue;
-            };
-            let selected = mode == self.view.theme;
-            if selected || self.over(Theme(i)) {
-                ink.fill(
-                    if selected { c.card } else { c.hover },
-                    Rect(x, 511, w, 30),
-                    8,
-                );
-            }
-            ink.text(
-                mode,
-                13,
-                1,
-                if selected { c.green } else { c.muted },
-                Rect(x, 510, w, 31),
-                CENTER,
-            );
+            self.segment(ink, Theme(i), mode, mode == self.view.theme);
         }
         if self.over(Quit) {
             ink.fill(c.soft, Rect(567, 508, 73, 36), 9);

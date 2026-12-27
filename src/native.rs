@@ -25,12 +25,13 @@ use windows_sys::{
 };
 
 const TITLE: &str = "Sidestep.Rust.Desktop.v1";
-const SIGNAL: u32 = WM_APP + 721;
+pub(crate) const SIGNAL: u32 = WM_APP + 721;
 const OPEN: u32 = SIGNAL + 1;
 pub const TRAY: u32 = SIGNAL + 2;
 pub const UI: u32 = SIGNAL + 3;
 pub const FEED: u32 = SIGNAL + 4;
 pub const UPDATE: u32 = SIGNAL + 5;
+pub const PETDEX: u32 = SIGNAL + 6;
 static TASKBAR: OnceLock<u32> = OnceLock::new();
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -62,10 +63,12 @@ pub enum Notice {
     Grab(POINT),
     Drop(Option<POINT>),
     Display,
+    Power,
     Taskbar,
     Dashboard,
     Feed,
     Update,
+    Petdex,
     Tick,
     Quit,
     Flush,
@@ -183,6 +186,7 @@ unsafe extern "system" fn receiver(hwnd: HWND, msg: u32, w: usize, l: isize) -> 
         UI => push(Notice::Dashboard),
         FEED => push(Notice::Feed),
         UPDATE => push(Notice::Update),
+        PETDEX => push(Notice::Petdex),
         WM_HOTKEY => push(Notice::Hotkey(w, l)),
         WM_TIMER if w == 1 => push(Notice::Tick),
         WM_CLOSE => push(Notice::Quit),
@@ -223,6 +227,16 @@ unsafe extern "system" fn layer(hwnd: HWND, msg: u32, w: usize, l: isize) -> isi
             }
         }
         WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => push(Notice::Display),
+        // Broadcasts reach the top-level overlay, not the message-only receiver.
+        WM_POWERBROADCAST => {
+            if matches!(
+                w as u32,
+                PBT_APMPOWERSTATUSCHANGE | PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND
+            ) {
+                push(Notice::Power);
+            }
+            return 1;
+        }
         WM_QUERYENDSESSION => {
             push(Notice::Flush);
             return 1;

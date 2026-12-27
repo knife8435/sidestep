@@ -136,7 +136,10 @@ pub struct Preferences {
     secondary: Profile,
     two_pets: bool,
     pub show_activity: bool,
+    pub speech_bubbles: bool,
     pub auto_hide: bool,
+    pub hide_during_capture: bool,
+    pub battery_saver: bool,
     pub toggle_hotkey: String,
     pub summon_hotkey: String,
     sound: bool,
@@ -160,7 +163,10 @@ impl Default for Preferences {
             },
             two_pets: false,
             show_activity: true,
+            speech_bubbles: false,
             auto_hide: true,
+            hide_during_capture: true,
+            battery_saver: true,
             toggle_hotkey: String::new(),
             summon_hotkey: String::new(),
             sound: false,
@@ -243,8 +249,16 @@ impl Preferences {
                     .into();
             }
         }
-        if !obj.get("AutoHide").is_some_and(Value::is_boolean) {
-            obj.remove("AutoHide");
+        for key in [
+            "AutoHide",
+            "HideDuringCapture",
+            "BatterySaver",
+            "ShowActivity",
+            "SpeechBubbles",
+        ] {
+            if !obj.get(key).is_some_and(Value::is_boolean) {
+                obj.remove(key);
+            }
         }
         let mut options: Self = serde_json::from_value(raw).ok()?;
         options.primary.validate();
@@ -398,6 +412,29 @@ mod tests {
         assert_eq!(fresh.update_url, crate::update::GITHUB_FEED);
         let disabled = Preferences::parse(br#"{"AutoUpdate":false,"UpdateUrl":""}"#).unwrap();
         assert!(!disabled.auto_update && disabled.update_url.is_empty());
+    }
+
+    #[test]
+    fn capture_power_and_bubble_preferences_default_and_roundtrip() {
+        let old = Preferences::parse(br#"{"Theme":"Light"}"#).unwrap();
+        assert!(old.hide_during_capture && old.battery_saver && old.show_activity);
+        assert!(!old.speech_bubbles);
+        let saved = Preferences::parse(
+            br#"{"HideDuringCapture":false,"BatterySaver":false,"ShowActivity":false,"SpeechBubbles":true}"#,
+        )
+        .unwrap();
+        assert!(!saved.hide_during_capture && !saved.battery_saver && !saved.show_activity);
+        assert!(saved.speech_bubbles);
+        let root = crate::test_directory("desktop-preferences");
+        saved.save(&root).unwrap();
+        assert_eq!(Preferences::load(&root), saved);
+        fs::remove_dir_all(root).unwrap();
+        let corrupt = Preferences::parse(
+            br#"{"HideDuringCapture":"yes","BatterySaver":null,"SpeechBubbles":5}"#,
+        )
+        .unwrap();
+        assert!(corrupt.hide_during_capture && corrupt.battery_saver);
+        assert!(!corrupt.speech_bubbles);
     }
     #[test]
     fn windows_edited_profiles() {

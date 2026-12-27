@@ -47,6 +47,7 @@ For focused checks, run these commands. They simulate foreground coverage, hotke
 
 ```powershell
 cargo test --locked --release -- fullscreen hotkey shortcut
+cargo test --locked --release --features standalone --bin Sidestep -- capture battery bubble petdex
 cargo test --locked --release -- pet_menu_survives tray_menu_keeps
 cargo test --locked --release -- update:: apply:: restart::
 cargo test --locked --release --features web-setup --bin SidestepSetup
@@ -80,8 +81,10 @@ The verification commands serve the portable EXE from a local update server and 
 | `src/startup.rs` | Optional per-user Windows Startup shortcut, target checks and removal |
 | `src/layer.rs`, `src/motion.rs`, `src/position.rs` | Transparent overlay, cursor avoidance and monitor placement |
 | `src/fullscreen.rs`, `src/hotkeys.rs`, `src/native.rs` | Foreground monitor checks, global shortcuts and Win32 messages |
+| `src/capture.rs`, `src/battery.rs` | Screenshot suppression, power status and animation timing |
 | `src/dashboard/`, `src/menu.rs`, `src/config.rs` | Settings, native menus and saved preferences |
 | `src/sprites/`, `assets/pip/` | Image decoding, sprite packs, animation and original artwork |
+| `src/petdex.rs`, `src/dialogs.rs` | Petdex link validation, clipboard import and temporary ZIP downloads |
 | `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Event priority, local HTTP and agent connections |
 | `src/update.rs`, `src/download.rs`, `updates/` | Update checks, shared WinHTTP downloads and the local test server |
 | `src/apply.rs`, `src/restart.rs`, `src/setup/upgrade.rs` | Portable replacement and rollback, process handoff and installed upgrades |
@@ -100,4 +103,4 @@ node .\assets\pip\meadow.cjs
 node .\assets\branding\generate.cjs
 ```
 
-The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app. For settings images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --locked --release render_all_tabs`. Review `Light-125.png`, `Dark-agents.png` and `Light-desktop.png` before copying them into `docs/images/` as `pet.png`, `agents.png` and `desktop.png` respectively. Remove the environment variable when finished.
+The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app. For settings images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --locked --release render_all_tabs`. Review `Light-125.png`, `Dark-reaction.png` and `Light-desktop.png` before copying them into `docs/images/` as `pet.png`, `agents.png` and `desktop.png` respectively. Remove the environment variable when finished.

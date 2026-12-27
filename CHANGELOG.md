@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.3
+
+- **Desktop → Hide during screenshots** temporarily hides the pet and its caption during Windows screen selection. Your manual visibility choice stays in effect.
+- **Desktop → Battery saver** reduces animation and cursor checks while unplugged. Both Desktop options start enabled.
+- **Agents → Activity** offers Off, Labels and Bubbles. Bubbles show agent events and optional details from the local API. Labels remain the default.
+- **Import → Paste Petdex link** lets you confirm a pet page and import its ZIP directly into your library.
+- A new prompt can show the same activity again after its previous label or bubble has faded.
+- [Optional Windows presets](adapters/README.md) map Codex, Claude Code, Antigravity, Gemini CLI and Copilot CLI hooks to local events. Aider can send a ready notification. Preview commands before merging them. The local API remains off by default.
+
 ## 1.0.2
 
 - Fixed the pet menu closing immediately when holding **Alt** and right-clicking the pet.

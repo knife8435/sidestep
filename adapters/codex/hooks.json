@@ -1,16 +1,28 @@
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" codex working", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
+    ],
+    "PreModelRequest": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
+    ],
+    "PostModelRequest": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
     ],
     "PermissionRequest": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" codex needs_approval", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
     ],
     "Interrupt": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" codex interrupted", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" codex done", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
     ]
   }
 }

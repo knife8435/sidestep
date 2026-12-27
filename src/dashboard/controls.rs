@@ -221,11 +221,15 @@ pub enum Control {
     Track(Number),
     Dock(i32),
     Fullscreen,
+    HideCapture,
+    BatterySaver,
     Shortcut(usize),
     Clear(usize),
     Modifier(u32),
     CancelRecording,
+    ActivityOff,
     Labels,
+    Bubbles,
     Connect(usize),
     Endpoint,
     Api,
@@ -261,6 +265,7 @@ pub struct Ui {
     pub drop_over: bool,
     pub thumbs: HashMap<String, Option<Frame>>,
     pub current: Option<Frame>,
+    pub preview_bubble: Option<Frame>,
     pub idle: Option<Frame>,
     pub pixel_art: bool,
     pub center: i32,
@@ -287,6 +292,7 @@ impl Ui {
             drop_over: false,
             thumbs: HashMap::new(),
             current: None,
+            preview_bubble: None,
             idle: None,
             pixel_art: false,
             center: 192,
@@ -305,6 +311,21 @@ impl Ui {
                 self.scroll = i.saturating_sub(1);
             }
         }
+    }
+
+    // The scene shows just the agent and action, as the compact label does.
+    // Render once per activity/style change, never in the animation loop.
+    pub fn sync_bubble(&mut self) {
+        self.preview_bubble = self
+            .view
+            .activity
+            .as_ref()
+            .filter(|_| self.view.labels && self.view.speech_bubbles)
+            .and_then(|active| {
+                let mut summary = active.clone();
+                summary.event.detail.clear();
+                super::bubble(&summary, 2., self.colors.dark, |w, _| (w / 2, false))
+            });
     }
 
     pub fn layout(&mut self) {
@@ -341,9 +362,14 @@ impl Ui {
         hit(Petdex, Rect(23, 442, 122, 35));
         hit(Refresh, Rect(251, 444, 109, 33));
         if self.page == Page::Desktop {
-            hit(Fullscreen, Rect(689, 87, 52, 36));
+            for (i, control) in [Fullscreen, HideCapture, BatterySaver]
+                .into_iter()
+                .enumerate()
+            {
+                hit(control, Rect(689, 91 + 51 * i as i32, 52, 36));
+            }
             for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
-                let y = 242 + 58 * i as i32;
+                let y = 279 + 48 * i as i32;
                 let bound = !shortcut.is_empty();
                 hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
                 if bound {
@@ -352,12 +378,14 @@ impl Ui {
             }
             if self.recording.is_some() {
                 for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
-                    hit(Modifier(*mask), Rect(406 + 78 * i as i32, 393, 70, 32));
+                    hit(Modifier(*mask), Rect(406 + 78 * i as i32, 402, 70, 32));
                 }
-                hit(CancelRecording, Rect(658, 393, 78, 32));
+                hit(CancelRecording, Rect(658, 402, 78, 32));
             }
         } else if self.page == Page::Agents {
-            hit(Labels, Rect(689, 87, 52, 36));
+            hit(ActivityOff, Rect(508, 89, 59, 32));
+            hit(Labels, Rect(567, 89, 78, 32));
+            hit(Bubbles, Rect(645, 89, 88, 32));
             for i in 0..3 {
                 hit(Connect(i), Rect(631, 150 + i as i32 * 52, 105, 34));
             }
@@ -434,7 +462,7 @@ impl Ui {
             Some(Scene) | Some(Dock(_)) => {
                 "Hold Shift or Alt and drag your desktop pet to set its home."
             }
-            Some(Import) => "Import a ZIP, folder, manifest or sheet   Ctrl+O",
+            Some(Import) => "Import a file, folder or Petdex link. Ctrl+O opens a file.",
             Some(Entry(i)) => {
                 return self
                     .view
@@ -454,7 +482,12 @@ impl Ui {
             }
             Some(Endpoint) => "Copy the POST address for local apps",
             Some(Notice) => return self.notice.clone(),
-            Some(Fullscreen) => "Hide the pet while the active app fills the screen",
+            Some(Fullscreen) => "Your pet returns after fullscreen unless you hid it yourself.",
+            Some(HideCapture) => "Keep the pet out of supported screenshots and recordings",
+            Some(BatterySaver) => "Check the pointer less often and draw fewer frames on battery",
+            Some(ActivityOff) => "Keep agent reactions without showing text above the pet",
+            Some(Labels) => "Show a compact activity label above the pet",
+            Some(Bubbles) => "Show agent updates in a speech bubble",
             Some(Shortcut(i)) if self.view.hotkey_conflicts[i] => "Shortcut unavailable. Record a new shortcut or remove this one.",
             Some(Shortcut(_)) => "Press a shortcut or click modifiers first. Esc cancels. Backspace clears.",
             Some(Clear(_)) => "Remove this shortcut",

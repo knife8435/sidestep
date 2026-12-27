@@ -20,11 +20,11 @@ Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Onc
 
 Sidestep runs offline without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
 
-> **[v1.0.2 hotfix](https://github.com/knife8435/sidestep/releases/tag/v1.0.2)** · Hold **Alt** and right-click Pip. The menu now stays open while you choose a command, even if you keep holding Alt. [Update from v1.0.1](docs/USAGE.md#settings-and-updates) using the tray menu.
+> **[New in v1.0.3](CHANGELOG.md#103)** · Pip can hide during screenshots, slow down on battery and show speech bubbles for agent activity. You can also [import a Petdex link](docs/PETS.md#import-from-petdex).
 
 <p align="center">
   <img src="docs/images/pet.png" width="49%" alt="Pet settings in the light theme with Pip and four movement and size sliders">
-  <img src="docs/images/agents.png" width="49%" alt="Agents settings in the dark theme with optional connections and reaction previews">
+  <img src="docs/images/agents.png" width="49%" alt="Agents settings in the dark theme with a speech bubble preview">
 </p>
 
 ## Get started on Windows x64
@@ -45,12 +45,12 @@ Want Pip to greet you when you sign in? Turn on **Run at startup** at the bottom
 ## Make it yours
 
 - **Movement** · Tune trigger distance, dodge speed, return delay and size. Click any value to type it.
-- **Desktop** · Pip steps out of fullscreen games and videos by default. [Set global shortcuts](docs/USAGE.md#fullscreen-and-shortcuts) to show or hide Pip and bring Pip home.
+- **Desktop** · Pip steps out of fullscreen games and videos by default. [Choose when to hide Pip](docs/USAGE.md#fullscreen-and-shortcuts), adjust battery saver or set shortcuts to show, hide or bring Pip home.
 - **Pets** · Drop in an animated GIF, WebP, PNG sequence or [custom sprite pack](docs/PETS.md).
 - **Appearance** · Follow Windows or choose a light or dark theme. Buttons use your Windows Link Select pointer.
-- **Reactions** · Try a preview in **Agents**, connect Codex, Claude Code or Antigravity, or send your own [local events](adapters/README.md).
+- **Reactions** · Choose **Agents → Activity → Bubbles**, then try **Waiting**. Connect Codex, Claude Code or Antigravity directly. Other tools can send events through [command hooks, MCP or the local API](adapters/README.md).
 
-The local API starts off. The [optional adapter scripts](adapters/) and [user guide](docs/USAGE.md) are available here in the repository.
+The local API starts off. For more detailed events, preview an [optional Windows preset](adapters/README.md) for Codex, Claude Code, Antigravity, Gemini CLI, Copilot CLI or Aider. The presets live in this repository. Choose one connection method per client.
 
 ## Updates
 

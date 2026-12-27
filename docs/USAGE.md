@@ -1,6 +1,6 @@
 # Using Sidestep
 
-This guide covers Sidestep 1.0.2 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
+This guide covers Sidestep v1.0.3 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
 
 ## First launch
 
@@ -14,7 +14,7 @@ Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8
 The downloads are unsigned. To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
-$tag = 'v1.0.2'
+$tag = 'v1.0.3'
 $file = 'Sidestep-Portable-win-x64.exe'
 $url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
 $release = Invoke-RestMethod -Uri $url -ErrorAction Stop
@@ -64,7 +64,13 @@ Pick **System**, **Light** or **Dark** at the bottom of the window. Clickable co
 
 Open **Settings → Desktop**. **Hide in fullscreen** starts on. When a foreground game, video or presentation fills a monitor, the pet and its activity label disappear. They return when you leave fullscreen or switch away. If you chose **Hide pet**, the pet stays hidden until you ask to see it again.
 
-![Desktop settings with fullscreen hiding on and both shortcuts unassigned](images/desktop.png)
+**Hide during screenshots** starts on. Press **Print Screen** or **Win+Shift+S** to temporarily hide the pet and any caption. Sidestep watches for Windows screen selection and brings the pet back after you finish or cancel. Manual hiding and fullscreen hiding still apply.
+
+Sidestep also asks Windows to omit the overlays from supported screenshots, recordings and screen shares, including captures that start before the selector appears. This works on a best-effort basis. Some tools can still include the pet. Turn the option off to include the pet in recordings. Hide the pet manually when you need to be sure it stays out of a capture.
+
+**Battery saver** starts on. When Windows reports battery power, Sidestep checks the pointer and refreshes the animation less often. Dragging stays responsive, and normal timing returns automatically when you plug in. These options save as `HideDuringCapture` and `BatterySaver`.
+
+![Desktop settings with screenshot hiding, battery saver and fullscreen hiding enabled](images/desktop.png)
 
 Both global shortcuts start unassigned and work while Sidestep is running, even with Settings closed.
 
@@ -79,11 +85,21 @@ If a new combination is taken, the previous shortcut keeps working. If a saved b
 
 ## Bring your own pet
 
-Choose **Import** or drop a file or folder onto settings. Select a pet under **My pets**. **Refresh** rescans the library, including compatible local Codex and Claude pet folders. Removing an imported pet moves Sidestep’s copy to `removed\` and leaves the original alone. See [Import a pet](PETS.md) for supported files, state names and frame timing.
+Choose **Import** or drop a file or folder onto settings. To [import from Petdex](PETS.md#import-from-petdex), copy a pet page address and choose **Import → Paste Petdex link**. Select a pet under **My pets**. **Refresh** rescans the library, including compatible local Codex and Claude pet folders. Removing an imported pet moves Sidestep’s copy to `removed\` and leaves the original alone. See [Import a pet](PETS.md) for supported files, state names and frame timing.
 
 ## Optional agent reactions
 
-Open **Agents**, turn on **Activity labels** and click **Working** under **Try a reaction**. This preview lasts about four seconds and works with every integration turned off.
+Open **Agents** and choose **Bubbles** under **Activity**. Click **Waiting** under **Try a reaction** for a four-second preview. It works with every integration turned off. In v1.0.2, enable **Activity labels** instead.
+
+| Activity | What appears on the desktop |
+| --- | --- |
+| Off | Pet animations only |
+| Labels (default) | A compact status above the pet |
+| Bubbles | A themed speech bubble with the agent, action and optional event detail |
+
+The tray toggles the last text style on and off. Sidestep saves `ShowActivity` for visibility and `SpeechBubbles` for the style. Bubbles move below the pet near the top of the screen. They disappear during a drag and follow the same timing as labels. Most last 5.5 seconds and approval requests last up to 18 seconds. A shorter event lifetime or an idle signal can dismiss them sooner.
+
+**Which coding tools work with bubbles?** Every event source uses the same display settings. Sidestep has **Connect** buttons for Codex, Claude Code and Antigravity. Their built-in hooks send the agent and action. For another tool, configure a [command hook or MCP adapter](../adapters/README.md) or [send a local event](#send-a-local-event) with optional `detail` text. Sidestep only displays events it receives. It never reads your conversations.
 
 ![Agent connections and reaction previews in dark mode](images/agents.png)
 
@@ -91,7 +107,7 @@ Open **Agents**, turn on **Activity labels** and click **Working** under **Try a
 2. Review any new commands in your coding tool. In [Codex Desktop](https://learn.chatgpt.com/docs/hooks) open **Settings → Hooks**. In Codex CLI use `/hooks`. Review and trust only the commands you recognize. Reload the client if needed and submit a fresh prompt.
 3. Keep Sidestep running in the same Windows session. Built-in connections call the app with `--signal`, a client and a fixed state. They ignore prompt content and need neither Node.js nor the local API. For the single-file build, keep the original filename or use `Sidestep.exe` so the connection can recognize it.
 
-**Why is my pet quiet during a long task?** A Codex prompt sends one working event. The caption fades after 5.5 seconds. The animation returns to idle after five minutes without a new signal. Individual tool calls do not renew it. Approval, interruption and completion send separate events. A custom pet can also fall back to idle if it has no matching animation.
+**Why is my pet quiet during a long task?** The built-in Codex connection sends a working event per prompt. Its caption fades after 5.5 seconds. A repeat after the caption fades shows it again. The animation returns to idle after five minutes without another signal. Approval, interruption and completion send separate events. For tool and model updates, use the [optional HTTP preset](../adapters/HOOKS.md#codex-cli-and-desktop) instead. Local commands require a local Codex thread. A custom pet can also fall back to idle if it has no matching animation.
 
 If you see **Hooks added** but no reaction, try the preview with Pip first. Then run this in PowerShell while Sidestep is open. Set `$app` to the path of the running EXE. For a portable copy, open PowerShell in its folder and use `'.\Sidestep-Portable-win-x64.exe'` or `'.\Sidestep.exe'`.
 
@@ -134,9 +150,9 @@ Changes save automatically. Quit the app before manually changing `preferences.j
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **Tray → Updates → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-**Coming from v1.0.0?** Upgrade manually to [v1.0.2](https://github.com/knife8435/sidestep/releases/tag/v1.0.2). [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
+**Coming from v1.0.0?** Upgrade manually to [v1.0.3](https://github.com/knife8435/sidestep/releases/tag/v1.0.3). [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
 
-**Coming from v1.0.1?** Choose **Tray → Updates → Check for updates**. Reopen the tray menu and choose **Update to 1.0.2 → Update and restart**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement. Starting with v1.0.2, this also works for four-part hotfix tags.
+**Coming from v1.0.1 or v1.0.2?** Choose **Tray → Updates → Check for updates**. Reopen the tray menu and choose **Update to 1.0.3 → Update and restart**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement. Starting with v1.0.2, this also works for four-part hotfix tags.
 
 - **Portable** keeps the EXE name, `data\` and any `Sidestep.portable` marker. Sidestep restarts from the new EXE and tries to restore the old one if launch fails. For manual recovery, quit the app, move the new EXE aside and copy `data\updates\<version>\previous.bak` back to the original EXE path and filename.
 - **Installed** opens the verified Setup and closes Sidestep. Setup downloads the matching app, checks it against the digest embedded in Setup, then upgrades and verifies the installation before restarting Sidestep. If you cancel, reopen Sidestep from Start. If Windows asks for a reboot, restart Windows first.

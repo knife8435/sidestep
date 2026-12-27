@@ -1,0 +1,16 @@
+{
+  "SidestepHttp": {
+    "PreInvocation": [
+      { "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" antigravity", "timeout": 2 }
+    ],
+    "PreToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" antigravity", "timeout": 2 }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" antigravity", "timeout": 2 }] }
+    ],
+    "Stop": [
+      { "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" antigravity", "timeout": 2 }
+    ]
+  }
+}

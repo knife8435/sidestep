@@ -26,7 +26,7 @@ fn io_err(e: std::io::Error) -> String {
     e.to_string()
 }
 
-fn unique() -> Result<String> {
+pub(crate) fn unique() -> Result<String> {
     let mut id = GUID::default();
     // SAFETY: CoCreateGuid writes to this stack-local GUID.
     if unsafe { CoCreateGuid(&mut id) } < 0 {

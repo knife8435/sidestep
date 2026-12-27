@@ -3,6 +3,8 @@
 mod activity;
 mod app;
 mod apply;
+mod battery;
+mod capture;
 mod config;
 mod dashboard;
 mod dialogs;
@@ -15,6 +17,7 @@ mod layer;
 mod menu;
 mod motion;
 mod native;
+mod petdex;
 mod position;
 mod restart;
 mod sprites;

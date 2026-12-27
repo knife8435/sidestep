@@ -40,6 +40,7 @@ pub(crate) fn during_modal(notice: Notice) -> Option<Notice> {
     if !matches!(
         notice,
         Notice::Tick
+            | Notice::Power
             | Notice::Signal(..)
             | Notice::Feed
             | Notice::Update

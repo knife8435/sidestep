@@ -536,33 +536,28 @@ impl Ink<'_> {
     }
 }
 
-/// Activity label for the overlay. Uses its own small premultiplied surface,
-/// independent of the settings back buffer and of the settings window itself.
-pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Frame> {
-    fn surface<T>(
-        w: i32,
-        h: i32,
-        draw: impl FnOnce(*mut gp::GpGraphics) -> T,
-    ) -> Option<(T, Vec<u8>)> {
-        let mut pixels = vec![0; (w * h * 4) as usize];
-        let mut bitmap = null_mut();
-        let mut ptr = null_mut();
-        let result = unsafe {
-            if gp::GdipCreateBitmapFromScan0(w, h, w * 4, PARGB, pixels.as_mut_ptr(), &mut bitmap)
-                != gp::Ok
-            {
-                return None;
-            }
-            let bitmap = Image(bitmap.cast());
-            if gp::GdipGetImageGraphicsContext(bitmap.0, &mut ptr) != gp::Ok {
-                return None;
-            }
-            let graphics = Graphics(ptr);
-            draw(graphics.0)
-        };
-        Some((result, pixels))
-    }
+// Both overlay styles use premultiplied surfaces independent of Settings.
+fn surface<T>(w: i32, h: i32, draw: impl FnOnce(*mut gp::GpGraphics) -> T) -> Option<(T, Vec<u8>)> {
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    let mut bitmap = null_mut();
+    let mut ptr = null_mut();
+    let result = unsafe {
+        if gp::GdipCreateBitmapFromScan0(w, h, w * 4, PARGB, pixels.as_mut_ptr(), &mut bitmap)
+            != gp::Ok
+        {
+            return None;
+        }
+        let bitmap = Image(bitmap.cast());
+        if gp::GdipGetImageGraphicsContext(bitmap.0, &mut ptr) != gp::Ok {
+            return None;
+        }
+        let graphics = Graphics(ptr);
+        draw(graphics.0)
+    };
+    Some((result, pixels))
+}
 
+pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Frame> {
     if !scale.is_finite() || !(0.5..=8.).contains(&scale) {
         return None;
     }
@@ -647,6 +642,159 @@ pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Fra
         };
         line(&label, &font, 0xffffffff, cy - 11. * scale, 22. * scale);
         line(&detail, &small, 0xffdaebe6, 25. * scale, 18. * scale);
+    })?;
+    Some(Frame {
+        width,
+        height,
+        pixels: pixels.into(),
+    })
+}
+
+/// Place the pointer after measuring the text, including when the monitor
+/// clamps the balloon horizontally or forces it below the pet.
+pub fn bubble(
+    active: &crate::activity::Activity,
+    scale: f32,
+    dark: bool,
+    pointer: impl FnOnce(i32, i32) -> (i32, bool),
+) -> Option<Frame> {
+    use super::theme::{accent, Palette};
+    if !scale.is_finite() || !(0.5..=8.).contains(&scale) {
+        return None;
+    }
+    crate::sprites::startup().ok()?;
+    let event = &active.event;
+    let (heading, message) = if event.detail.is_empty() {
+        (crate::activity::agent(&event.source), event.state.action)
+    } else {
+        (active.label.clone(), event.detail.as_str())
+    };
+    let title: Vec<_> = heading.encode_utf16().collect();
+    let body: Vec<_> = message.encode_utf16().collect();
+    let small = Font::new(12. * scale, 1);
+    let font = Font::new(14. * scale, 0);
+    let single = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsNoWrap);
+    let wrap = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsLineLimit);
+    let pad = 14. * scale;
+    let (bounds, _) = surface(2, 2, |g| {
+        let measure = |text: &[u16], font: &Font, format: &Format, width: f32| {
+            let mut rect = gp::RectF::default();
+            let layout = gp::RectF {
+                Width: width,
+                Height: 500. * scale,
+                ..Default::default()
+            };
+            unsafe {
+                gp::GdipMeasureString(
+                    g,
+                    text.as_ptr(),
+                    text.len() as i32,
+                    font.0,
+                    &layout,
+                    format.0,
+                    &mut rect,
+                    null_mut(),
+                    null_mut(),
+                );
+            }
+            rect
+        };
+        let title_w = measure(&title, &small, &single, 0.).Width + pad;
+        let body_w = measure(&body, &font, &single, 0.).Width;
+        let content = (title_w.max(body_w) + 3. * scale).clamp(84. * scale, 244. * scale);
+        let lines = measure(&body, &font, &wrap, content);
+        (
+            content,
+            (lines.Height + 2. * scale).clamp(21. * scale, 61. * scale),
+        )
+    })?;
+    let (content, text_h) = bounds;
+    let width = (content + 2. * pad).ceil() as i32;
+    let height = (text_h + 49. * scale).ceil() as i32;
+    let (tip, below) = pointer(width, height);
+    let tip = (tip as f32).clamp(22. * scale, width as f32 - 22. * scale);
+    let colors = Palette::new(dark);
+    let (_, pixels) = surface(width, height, |g| unsafe {
+        gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
+        gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintAntiAliasGridFit);
+        let radius = 13. * scale;
+        let tail = 9. * scale;
+        let left = scale;
+        let right = width as f32 - scale;
+        let top = scale + if below { tail } else { 0. };
+        let bottom = height as f32 - scale - if below { 0. } else { tail };
+        let mut path = null_mut();
+        gp::GdipCreatePath(gp::FillModeAlternate, &mut path);
+        let path = Path(path);
+        let corner = |x, y, angle| {
+            gp::GdipAddPathArc(path.0, x, y, 2. * radius, 2. * radius, angle, 90.);
+        };
+        let pointer = |y: f32, delta: f32| {
+            gp::GdipAddPathLine(path.0, tip + delta, y, tip, y + delta);
+            gp::GdipAddPathLine(path.0, tip, y + delta, tip - delta, y);
+        };
+        corner(left, top, 180.);
+        if below {
+            pointer(top, -tail);
+        }
+        corner(right - 2. * radius, top, 270.);
+        corner(right - 2. * radius, bottom - 2. * radius, 0.);
+        if !below {
+            pointer(bottom, tail);
+        }
+        corner(left, bottom - 2. * radius, 90.);
+        gp::GdipClosePathFigure(path.0);
+        gp::GdipFillPath(g, Brush::new(colors.card).0, path.0);
+        gp::GdipDrawPath(g, Pen::new(colors.border, scale, true).0, path.0);
+        let dot = if dark {
+            accent(event.state.id)
+        } else {
+            match event.state.id {
+                "needs_approval" | "interrupted" => 0xffb56a10,
+                "error" => colors.red,
+                "done" => colors.green,
+                "editing" | "running" => 0xff7555bb,
+                _ => 0xff237993,
+            }
+        };
+        gp::GdipFillEllipse(
+            g,
+            Brush::new(dot).0,
+            pad,
+            top + 13. * scale,
+            7. * scale,
+            7. * scale,
+        );
+        let header = gp::RectF {
+            X: pad * 2.,
+            Y: top + 6. * scale,
+            Width: content - pad,
+            Height: 21. * scale,
+        };
+        let text = gp::RectF {
+            X: pad,
+            Y: top + 26. * scale,
+            Width: content,
+            Height: text_h,
+        };
+        gp::GdipDrawString(
+            g,
+            title.as_ptr(),
+            title.len() as i32,
+            small.0,
+            &header,
+            single.0,
+            Brush::new(colors.muted).0,
+        );
+        gp::GdipDrawString(
+            g,
+            body.as_ptr(),
+            body.len() as i32,
+            font.0,
+            &text,
+            wrap.0,
+            Brush::new(colors.text).0,
+        );
     })?;
     Some(Frame {
         width,

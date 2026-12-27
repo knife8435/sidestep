@@ -1,19 +1,28 @@
 {
   "hooks": {
     "UserPromptSubmit": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" claude working", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
+    ],
+    "PreToolUse": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
+    ],
+    "PostToolUseFailure": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
     ],
     "PermissionRequest": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" claude needs_approval", "async": true, "timeout": 3 }] }
-    ],
-    "Interrupt": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" claude interrupted", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" claude done", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
     ],
     "StopFailure": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/notify.cjs\" claude error", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "async": true, "timeout": 3 }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "node", "args": ["C:/Sidestep/adapters/hook.cjs", "claude"], "timeout": 3 }] }
     ]
   }
 }

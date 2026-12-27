@@ -19,7 +19,7 @@ function valid(event) {
     (ttl === undefined || (typeof ttl === 'number' && ttl > 0 && ttl <= 3600));
 }
 
-function post(event, complete) {
+function post(event, complete, timeout = 250) {
   if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535 || !valid(event)) {
     complete?.();
     return;
@@ -30,7 +30,7 @@ function post(event, complete) {
     agent: false, headers: { 'Content-Type': 'application/json', 'Content-Length': body.length }
   });
   // Bound the entire exchange, including the Windows connection-refused delay.
-  const deadline = setTimeout(() => request.destroy(), 250);
+  const deadline = setTimeout(() => request.destroy(), timeout);
   deadline.unref();
   request.on('error', () => {});
   request.on('response', response => response.resume());

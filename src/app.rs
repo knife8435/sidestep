@@ -8,6 +8,7 @@ mod tests;
 
 use crate::{
     activity::{self, Activity, Board, Event, AGENTS},
+    battery, capture,
     config::{Preferences, Save},
     dashboard::{self, Action, Dashboard, View},
     dialogs,
@@ -17,6 +18,7 @@ use crate::{
     layer::Layer,
     menu::{self, Command, Tray},
     native::{self, Notice, Window},
+    petdex,
     position::{Monitor, Placement},
     sprites::{Book, Frame, Library, Playback},
     startup::Registration,
@@ -27,6 +29,7 @@ use std::{
     env, io,
     path::{Path, PathBuf},
     ptr::null_mut,
+    sync::mpsc::{self, Receiver, TryRecvError},
     time::Instant,
 };
 use windows_sys::Win32::{
@@ -52,16 +55,21 @@ pub struct App {
     options: Preferences,
     save: Save,
     library: Library,
+    pet_download: Option<Receiver<Result<petdex::Pack, &'static str>>>,
     book: Book,
     playback: Playback,
     position: Placement,
     pet: Layer,
     label: Option<Layer>,
     caption: Option<Frame>,
+    caption_tip: i32,
     // The tray and Settings always report the user's choice independently of
     // whether the foreground window temporarily suppresses both layers.
     visible: bool,
     fullscreen: bool,
+    capture: capture::Capture,
+    capturing: bool,
+    unplugged: bool,
     next_fullscreen: u64,
     hotkeys: Hotkeys,
     drag: Option<Drag>,
@@ -114,6 +122,7 @@ impl App {
         options.primary.remember();
         let position = Placement::new(area, &options.primary);
         let pet = Layer::new("Sidestep companion")?;
+        capture::exclude(pet.window.0, options.hide_during_capture);
         let icon = native::icon();
         if icon.is_null() {
             return Err("Could not load Pip’s tray icon.".into());
@@ -141,14 +150,19 @@ impl App {
             options,
             save: Save::default(),
             library,
+            pet_download: None,
             book,
             playback: Playback::default(),
             position,
             pet,
             label: None,
             caption: None,
+            caption_tip: 0,
             visible: true,
             fullscreen: false,
+            capture: capture::Capture::default(),
+            capturing: false,
+            unplugged: battery::unplugged(),
             next_fullscreen: 0,
             hotkeys,
             drag: None,
@@ -236,12 +250,13 @@ impl App {
     fn sync(&self) {
         let Some(d) = &self.panel else { return };
         let p = &self.options.primary;
-        let a = self.current.as_ref();
         d.sync(View {
             pets: self.library.pets.clone(),
             selected: p.pet.clone(),
             visible: self.visible,
             auto_hide: self.options.auto_hide,
+            hide_capture: self.options.hide_during_capture,
+            battery_saver: self.options.battery_saver,
             hotkeys: [
                 self.options.toggle_hotkey.clone(),
                 self.options.summon_hotkey.clone(),
@@ -259,12 +274,11 @@ impl App {
             dock: p.dock,
             theme: self.options.theme.clone(),
             labels: self.options.show_activity,
+            speech_bubbles: self.options.speech_bubbles,
             listening: self.feed.is_some(),
             port: self.options.local_api_port,
             linked: self.links,
-            state: a.map_or("", |a| a.event.state.id).into(),
-            label: a.map_or("", |a| a.label.as_str()).into(),
-            animation: a.map_or("idle", |a| a.event.state.clip).into(),
+            activity: self.current.clone(),
         });
     }
     pub fn show(&mut self) {
@@ -367,6 +381,77 @@ impl App {
             Err(e) => self.notify(&format!("Import failed. {e}"), true),
         }
     }
+    fn paste_pet(
+        &mut self,
+        link: Result<petdex::Link, &'static str>,
+        confirm: impl FnOnce(HWND, &str, &str) -> bool + 'static,
+    ) {
+        if self.pet_download.is_some() {
+            self.notify("A Petdex download is already in progress.", true);
+            return;
+        }
+        let link = match link {
+            Ok(link) => link,
+            Err(error) => return self.notify(error, true),
+        };
+        let owner = self.owner();
+        let prompt = format!(
+            "Download “{}” from Petdex and switch to this pet?\r\n\r\nSidestep will request the public catalog and the pet ZIP from assets.petdex.dev, then validate and save the pack in your library.",
+            link.slug()
+        );
+        self.dialog(
+            move || confirm(owner, "Import from Petdex", &prompt),
+            move |app, yes| {
+                if yes {
+                    let root = app.root.clone();
+                    app.download_pet(move || link.download(&root));
+                }
+            },
+        );
+    }
+
+    fn download_pet(
+        &mut self,
+        fetch: impl FnOnce() -> Result<petdex::Pack, &'static str> + Send + 'static,
+    ) {
+        let hwnd = self.receiver.0 as usize;
+        let (tx, rx) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("Sidestep Petdex".into())
+            .spawn(move || {
+                if tx.send(fetch()).is_ok() {
+                    unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            hwnd as HWND,
+                            native::PETDEX,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            });
+        if worker.is_ok() {
+            self.pet_download = Some(rx);
+            self.notify("Downloading from Petdex…", false);
+        } else {
+            self.notify("Could not start the Petdex download.", true);
+        }
+    }
+
+    fn finish_pet_download(&mut self) {
+        let Some(rx) = &self.pet_download else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("Petdex download stopped. Try again."),
+        };
+        self.pet_download = None;
+        match result {
+            Ok(pack) => self.import(pack.path()),
+            Err(error) => self.notify(error, true),
+        }
+    }
+
     fn refresh(&mut self) {
         self.library.refresh();
         let selected = self.options.primary.pet.clone();
@@ -428,6 +513,8 @@ impl App {
             self.welcome = self.time() + 650;
         } else {
             self.fullscreen = false;
+            self.capturing = false;
+            self.capture = capture::Capture::default();
             self.hide_layers();
         }
         self.sync();
@@ -474,7 +561,7 @@ impl App {
         self.changed();
     }
     fn grab(&mut self, p: POINT) {
-        if !self.visible || self.fullscreen {
+        if !self.visible || self.fullscreen || self.capturing {
             return;
         }
         let center = self.position.point();
@@ -578,7 +665,29 @@ impl App {
             return;
         };
         let area = &self.position.area;
-        if self.caption.is_none() {
+        let side = self.position.side;
+        let pointer = |w, h| {
+            let (origin, below) = area.caption(at, side, w, h);
+            (at.x + side / 2 - origin.x, below)
+        };
+        // Reuse the rendered surface while moving. Only a clamped balloon
+        // needs to adjust its pointer as the pet approaches a monitor edge.
+        if self.options.speech_bubbles {
+            if self.caption.as_ref().is_none_or(|f| {
+                (pointer(f.width, f.height).0 - self.caption_tip).abs() > (9. * area.scale) as i32
+            }) {
+                self.caption = dashboard::bubble(
+                    active,
+                    area.scale as f32,
+                    dashboard::is_dark(&self.options.theme),
+                    |w, h| {
+                        let (tip, below) = pointer(w, h);
+                        self.caption_tip = tip;
+                        (tip, below)
+                    },
+                );
+            }
+        } else if self.caption.is_none() {
             self.caption = dashboard::caption(
                 &active.label,
                 &active.event.detail,
@@ -589,21 +698,15 @@ impl App {
         let Some(frame) = &self.caption else { return };
         if self.label.is_none() {
             self.label = Layer::new("Sidestep activity").ok();
+            if let Some(layer) = &self.label {
+                capture::exclude(layer.window.0, self.options.hide_during_capture);
+            }
         }
         let Some(layer) = &mut self.label else { return };
-        let side = self.position.side;
         let w = frame.width.min(area.right - area.left);
         let h = frame.height.min(area.bottom - area.top);
-        let x = (at.x + (side - w) / 2)
-            .min(area.right - w - 2)
-            .max(area.left + 2)
-            .min(area.right - w);
-        let mut y = at.y - h - 1;
-        if y < area.top {
-            y = at.y + side + 1;
-        }
-        y = y.clamp(area.top, area.bottom - h);
-        let _ = layer.draw(frame, POINT { x, y }, w, h, false);
+        let (origin, _) = area.caption(at, side, w, h);
+        let _ = layer.draw(frame, origin, w, h, false);
     }
 
     fn tick(&mut self) -> Result<(), String> {
@@ -617,33 +720,44 @@ impl App {
             self.flush();
         }
         self.activity(now);
+        let was_capturing = self.capturing;
+        let was_suppressed = was_capturing || self.fullscreen;
+        self.capturing = self
+            .capture
+            .active(now, self.visible && self.options.hide_during_capture);
+        // Returning from a selector can put a fullscreen game back in front.
+        if was_capturing && !self.capturing {
+            self.next_fullscreen = 0;
+        }
         if self.visible
+            && !self.capturing
             && now >= self.next_fullscreen
             && (self.options.auto_hide || self.fullscreen)
         {
             self.next_fullscreen = now + 400;
-            let hidden = self.options.auto_hide && foreground_fullscreen();
-            if hidden != self.fullscreen {
-                self.fullscreen = hidden;
-                if hidden {
-                    self.hide_layers();
-                } else {
-                    self.anchor();
-                    self.finish_resize();
-                }
+            self.fullscreen = self.options.auto_hide && foreground_fullscreen();
+        }
+        let suppressed = self.capturing || self.fullscreen;
+        if suppressed != was_suppressed {
+            if suppressed {
+                self.hide_layers();
+            } else {
+                self.anchor();
+                self.finish_resize();
             }
         }
-        let draw = self.visible && !self.fullscreen;
+        let draw = self.visible && !suppressed;
         // Suspend the Settings preview as well when another app takes
         // fullscreen. Saves, activity expiry and foreground checks still run.
-        if !draw && (self.fullscreen || !self.panel.as_ref().is_some_and(Dashboard::is_open)) {
+        if !draw && (suppressed || !self.panel.as_ref().is_some_and(Dashboard::is_open)) {
             let next = self
                 .current
                 .as_ref()
                 .map(|a| a.until + 1)
                 .into_iter()
                 .chain(self.save.due)
-                .chain(self.fullscreen.then_some(self.next_fullscreen))
+                .chain((self.fullscreen && !self.capturing).then_some(self.next_fullscreen))
+                .chain(self.capturing.then_some(now + 100))
                 .min();
             self.set_interval(next.map_or(0, |deadline| {
                 deadline.saturating_sub(now).clamp(15, 300000) as u32
@@ -662,13 +776,12 @@ impl App {
         if let Some(d) = &self.panel {
             fast |= d.preview(&self.book, now, dt);
         }
-        self.set_interval(if fast {
-            15
-        } else if draw {
-            25
-        } else {
-            60
-        });
+        self.set_interval(battery::interval(
+            self.options.battery_saver && self.unplugged,
+            fast,
+            draw,
+            self.drag.is_some(),
+        ));
         Ok(())
     }
     fn draw_pet(
@@ -830,6 +943,17 @@ impl App {
                 self.next_fullscreen = 0;
                 self.changed();
             }
+            ToggleCapture => {
+                self.options.hide_during_capture = !self.options.hide_during_capture;
+                for layer in std::iter::once(&self.pet).chain(self.label.iter()) {
+                    capture::exclude(layer.window.0, self.options.hide_during_capture);
+                }
+                self.changed();
+            }
+            ToggleBatterySaver => {
+                self.options.battery_saver = !self.options.battery_saver;
+                self.changed();
+            }
             SetHotkey(index, binding) => match self.hotkeys.set(index, &binding) {
                 Ok(()) => {
                     if index == 0 {
@@ -863,6 +987,12 @@ impl App {
             }
             ToggleLabels => {
                 self.options.show_activity = !self.options.show_activity;
+                self.clear_caption();
+                self.changed();
+            }
+            SetActivityStyle { labels, bubbles } => {
+                self.options.show_activity = labels;
+                self.options.speech_bubbles = bubbles;
                 self.clear_caption();
                 self.changed();
             }
@@ -905,6 +1035,7 @@ impl App {
             Dock(i) => self.dock(i),
             Theme(name) => {
                 self.options.theme = name.into();
+                self.clear_caption();
                 self.changed();
             }
             Select(id) => self.select(id),
@@ -936,6 +1067,9 @@ impl App {
                             },
                         ),
                         Command::Browse => app.action(Petdex),
+                        Command::PastePetdex => {
+                            app.paste_pet(dialogs::pasted_pet(owner), dialogs::confirm)
+                        }
                         Command::Help => app.dialog(move || dialogs::help(owner), |_, _| {}),
                         _ => {}
                     },
@@ -1100,6 +1234,13 @@ impl App {
             Notice::Signal(agent, state) => self.signal(agent, state),
             Notice::Grab(p) => self.grab(p),
             Notice::Drop(p) => self.release(p),
+            Notice::Power => {
+                let unplugged = battery::unplugged();
+                if self.unplugged != unplugged {
+                    self.unplugged = unplugged;
+                    self.wake();
+                }
+            }
             Notice::Display => {
                 self.next_fullscreen = 0;
                 if self.drag.is_none() {
@@ -1110,6 +1251,7 @@ impl App {
                 }
             }
             Notice::Feed => self.drain_feed(),
+            Notice::Petdex => self.finish_pet_download(),
             Notice::Update => {
                 if self.updates.poll() && !self.installing {
                     menu::update_completed(

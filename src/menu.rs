@@ -97,6 +97,7 @@ pub enum Command {
     Auto,
     File,
     Folder,
+    PastePetdex,
     Browse,
     Help,
     Remove,
@@ -153,7 +154,15 @@ fn tray_items(p: &Preferences, visible: bool, u: &Updater) -> Vec<Item> {
         Item::separator(),
         Item::new(Visibility, if visible { "Hide pet" } else { "Show pet" }),
         Item::new(Dodge, "Dodge cursor").checked(p.primary.dodge),
-        Item::new(Labels, "Show activity labels").checked(p.show_activity),
+        Item::new(
+            Labels,
+            if p.speech_bubbles {
+                "Show speech bubbles"
+            } else {
+                "Show activity labels"
+            },
+        )
+        .checked(p.show_activity),
         Item::new(Bring, "Bring to this screen"),
         Item::separator(),
         sub,
@@ -217,6 +226,7 @@ pub fn import(x: i32, y: i32, theme: &str) -> Command {
         vec![
             Item::new(File, "Choose a file…"),
             Item::new(Folder, "Choose a folder…"),
+            Item::new(Command::PastePetdex, "Paste Petdex link…"),
             Item::separator(),
             Item::new(Browse, "Browse Petdex"),
             Item::new(Help, "Supported packs"),

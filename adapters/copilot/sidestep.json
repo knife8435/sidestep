@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "hooks": {
+    "userPromptSubmitted": [
+      {
+        "type": "command",
+        "exec": "node.exe",
+        "args": ["C:/Sidestep/adapters/hook.cjs", "copilot", "userPromptSubmitted"],
+        "timeoutSec": 3
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "exec": "node.exe",
+        "args": ["C:/Sidestep/adapters/hook.cjs", "copilot", "postToolUse"],
+        "timeoutSec": 3
+      }
+    ],
+    "postToolUseFailure": [
+      {
+        "type": "command",
+        "exec": "node.exe",
+        "args": ["C:/Sidestep/adapters/hook.cjs", "copilot", "postToolUseFailure"],
+        "timeoutSec": 3
+      }
+    ],
+    "errorOccurred": [
+      {
+        "type": "command",
+        "exec": "node.exe",
+        "args": ["C:/Sidestep/adapters/hook.cjs", "copilot", "errorOccurred"],
+        "timeoutSec": 3
+      }
+    ],
+    "agentStop": [
+      {
+        "type": "command",
+        "exec": "node.exe",
+        "args": ["C:/Sidestep/adapters/hook.cjs", "copilot", "agentStop"],
+        "timeoutSec": 3
+      }
+    ]
+  }
+}

@@ -38,6 +38,8 @@ fn example(theme: &str) -> View {
         selected: "pip".into(),
         visible: true,
         auto_hide: true,
+        hide_capture: true,
+        battery_saver: true,
         dodge: true,
         space: 56,
         speed: 100,
@@ -47,7 +49,6 @@ fn example(theme: &str) -> View {
         theme: theme.into(),
         labels: true,
         port: 47321,
-        animation: "idle".into(),
         ..Default::default()
     }
 }
@@ -109,6 +110,16 @@ fn numeric_rules_and_layout() {
 
 // Export only when the caller explicitly requests comparison renders.
 fn export(name: &str, painter: &Painter) {
+    export_surface(
+        name,
+        painter.width,
+        painter.height,
+        &painter.pixels,
+        0x26200a,
+    );
+}
+
+fn export_surface(name: &str, width: i32, height: i32, pixels: &[u8], format: i32) {
     let Some(dir) = std::env::var_os("SIDESTEP_RENDER_DIR") else {
         return;
     };
@@ -125,11 +136,11 @@ fn export(name: &str, painter: &Painter) {
     unsafe {
         assert_eq!(
             gp::GdipCreateBitmapFromScan0(
-                painter.width,
-                painter.height,
-                painter.width * 4,
-                0x26200a,
-                painter.pixels.as_ptr(),
+                width,
+                height,
+                width * 4,
+                format,
+                pixels.as_ptr(),
                 &mut bitmap
             ),
             gp::Ok
@@ -137,6 +148,36 @@ fn export(name: &str, painter: &Painter) {
         let result = gp::GdipSaveImageToFile(bitmap.cast(), file.as_ptr(), &PNG, null());
         gp::GdipDisposeImage(bitmap.cast());
         assert_eq!(result, gp::Ok);
+    }
+}
+
+#[test]
+fn bubbles_render_wrapped_text_and_directional_pointers() {
+    use crate::activity::{Board, Event};
+    for (name, dark, below, detail) in [
+        ("Light-bubble", false, false, ""),
+        ("Dark-bubble", true, false, "Review the changes before continuing."),
+        ("Light-bubble-below", false, true, "A longer message with several lines to check how the bubble handles a lot of detail without growing beyond the monitor edge or the available height."),
+    ] {
+        let mut board = Board::default();
+        let mut event = Event::signal("codex", "waiting").unwrap();
+        event.detail = detail.into();
+        board.push(event, 0);
+        let active = board.latest(1).unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            let f = super::bubble(active, scale, dark, |w, _| (w / 2, below)).unwrap();
+            assert!(f.width <= (272. * scale).ceil() as i32);
+            assert!(f.height <= (110. * scale).ceil() as i32);
+            let tail_y = (4. * scale) as i32;
+            let y = if below { tail_y } else { f.height - tail_y };
+            let alpha = |x| f.pixels[((y * f.width + x) * 4 + 3) as usize];
+            assert!(alpha(f.width / 2) > 180);
+            assert_eq!(alpha(f.width / 4), 0);
+            assert!(f.pixels.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+            if scale == 1. || scale == 2. {
+                export_surface(&format!("{name}-{scale}"), f.width, f.height, &f.pixels, 0xe200b);
+            }
+        }
     }
 }
 
@@ -225,8 +266,48 @@ fn render_all_tabs_and_clockwise_refresh_at_four_dpis() {
         ui.pressed = None;
         ui.page = Page::Agents;
         ui.layout();
+        for (labels, bubbles, chosen, suffix) in [
+            (true, false, Labels, ""),
+            (true, true, Bubbles, "-bubbles"),
+            (false, true, ActivityOff, "-off"),
+        ] {
+            ui.view.labels = labels;
+            ui.view.speech_bubbles = bubbles;
+            for scale in [1., 1.25, 1.5, 2.] {
+                assert!(painter.render(&ui, scale, false));
+                for id in [ActivityOff, Labels, Bubbles] {
+                    let r = ui.area(id).unwrap();
+                    let x = (r.0 + 8) as f32 * scale;
+                    let y = (r.1 + 16) as f32 * scale;
+                    let i = ((y as i32 * painter.width + x as i32) * 4) as usize;
+                    assert_eq!(
+                        u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap()),
+                        if chosen == id { c.card } else { c.soft }
+                    );
+                }
+                if scale == 1. {
+                    export(&format!("{mode}-agents{suffix}"), &painter);
+                }
+            }
+        }
+        // Preview the active style in the scene as well as on the desktop.
+        let mut board = crate::activity::Board::default();
+        board.push(
+            crate::activity::Event::signal("preview", "waiting").unwrap(),
+            0,
+        );
+        ui.view.activity = board.latest(0).cloned();
+        ui.view.labels = false;
+        ui.sync_bubble();
+        assert!(ui.preview_bubble.is_none());
+        ui.view.labels = true;
+        ui.sync_bubble();
+        assert!(ui.preview_bubble.is_some());
         assert!(painter.render(&ui, 1., false));
-        export(&format!("{mode}-agents"), &painter);
+        export(&format!("{mode}-reaction"), &painter);
+        ui.view.activity = None;
+        ui.sync_bubble();
+        assert!(ui.preview_bubble.is_none());
         ui.drop_over = true;
         assert!(painter.render(&ui, 1., true));
         export(&format!("{mode}-drop"), &painter);
@@ -245,13 +326,17 @@ fn render_all_tabs_and_clockwise_refresh_at_four_dpis() {
             let scale = percent as f32 / 100.;
             for on in [true, false] {
                 ui.view.auto_hide = on;
+                ui.view.hide_capture = !on;
+                ui.view.battery_saver = on;
                 assert!(painter.render(&ui, scale, false));
-                let i =
-                    (((105. * scale) as i32 * painter.width + (706. * scale) as i32) * 4) as usize;
-                assert_eq!(
-                    u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap()),
-                    if on { c.green } else { 0xffffffff }
-                );
+                for (id, enabled) in [(Fullscreen, on), (HideCapture, !on), (BatterySaver, on)] {
+                    let y = (ui.area(id).unwrap().1 + 18) as f32 * scale;
+                    let i = ((y as i32 * painter.width + (706. * scale) as i32) * 4) as usize;
+                    assert_eq!(
+                        u32::from_le_bytes(painter.pixels[i..i + 4].try_into().unwrap()),
+                        if enabled { c.green } else { 0xffffffff }
+                    );
+                }
             }
             export(&format!("{mode}-recording-{percent}"), &painter);
         }
@@ -455,7 +540,7 @@ fn startup_clicks_and_keyboard_never_activate_through_a_notice() {
 }
 
 #[test]
-fn fullscreen_and_shortcut_controls_on_hidden_window() {
+fn desktop_switches_and_shortcut_controls_on_hidden_window() {
     let initialized = unsafe { OleInitialize(null()) >= 0 };
     {
         let probe = Probe::new();
@@ -463,16 +548,25 @@ fn fullscreen_and_shortcut_controls_on_hidden_window() {
         let tap = |key: u16| unsafe { SendMessageW(d.hwnd(), WM_KEYDOWN, key as usize, 1) };
         assert!(!d.is_open());
         probe.click(490, 32);
-        probe.click(716, 105);
-        assert_eq!(d.take_actions(), [Action::ToggleFullscreen]);
-        probe.click(625, 260);
+        probe.click(716, 109);
+        probe.click(716, 160);
+        probe.click(716, 211);
+        assert_eq!(
+            d.take_actions(),
+            [
+                Action::ToggleFullscreen,
+                Action::ToggleCapture,
+                Action::ToggleBatterySaver
+            ]
+        );
+        probe.click(625, 297);
         tap(VK_ESCAPE);
         assert!(!d.record_registered("Ctrl+S".into()));
         assert!(d.take_actions().is_empty());
         // Use the clickable modifier picker. No keyboard input is sent to Windows.
-        probe.click(625, 260);
+        probe.click(625, 297);
         for x in [440, 518, 596] {
-            probe.click(x, 409);
+            probe.click(x, 418);
         }
         tap(VK_F11);
         assert_eq!(
@@ -482,30 +576,60 @@ fn fullscreen_and_shortcut_controls_on_hidden_window() {
         let mut view = example("Light");
         view.hotkeys[0] = "Ctrl+Alt+Shift+F11".into();
         d.sync(view);
-        probe.click(625, 318);
+        probe.click(625, 345);
         assert!(d.record_registered("Ctrl+Alt+Shift+F11".into()));
         assert!(!d.record_registered("Ctrl+Alt+Shift+F11".into()));
         assert_eq!(
             d.take_actions(),
             [Action::SetHotkey(1, "Ctrl+Alt+Shift+F11".into())]
         );
-        probe.click(721, 260);
+        probe.click(721, 297);
         assert_eq!(d.take_actions(), [Action::SetHotkey(0, String::new())]);
-        probe.click(625, 260);
+        probe.click(625, 297);
         tap(VK_BACK);
         assert_eq!(d.take_actions(), [Action::SetHotkey(0, String::new())]);
-        probe.click(625, 318);
+        probe.click(625, 345);
         tap(VK_F12);
         assert!(d.take_actions().is_empty());
-        probe.click(698, 409);
+        probe.click(698, 418);
         assert!(!d.record_registered("Ctrl+S".into()));
-        probe.click(625, 318);
+        probe.click(625, 345);
         unsafe { SendMessageW(d.hwnd(), WM_ACTIVATE, WA_INACTIVE as usize, 0) };
         assert!(!d.record_registered("Ctrl+S".into()));
-        probe.click(625, 318);
+        probe.click(625, 345);
         probe.click(287, 32);
         assert!(!d.record_registered("Ctrl+S".into()));
         assert!(d.take_actions().is_empty());
+    }
+    if initialized {
+        unsafe { OleUninitialize() };
+    }
+}
+
+#[test]
+fn activity_style_switches_and_remembers_bubbles_when_hidden() {
+    let initialized = unsafe { OleInitialize(null()) >= 0 };
+    {
+        let probe = Probe::new();
+        let d = &probe.dashboard;
+        probe.click(425, 32);
+        assert_eq!(d.take_actions(), [Action::ReadLinks]);
+        let mut view = example("Light");
+        for (x, labels, bubbles) in [
+            (687, true, true),
+            (535, false, true),
+            (609, true, false),
+            (535, false, false),
+        ] {
+            probe.click(x, 105);
+            assert_eq!(
+                d.take_actions(),
+                [Action::SetActivityStyle { labels, bubbles }]
+            );
+            view.labels = labels;
+            view.speech_bubbles = bubbles;
+            d.sync(view.clone());
+        }
     }
     if initialized {
         unsafe { OleUninitialize() };
@@ -568,7 +692,6 @@ fn native_editor_mouse_tab_and_drop_messages() {
             (70, 408, Action::BrowseFile),
             (425, 32, Action::ReadLinks),
             (715, 326, Action::ToggleApi),
-            (715, 105, Action::ToggleLabels),
             (660, 156, Action::Connect(0)),
             (450, 337, Action::CopyEndpoint),
             (455, 408, Action::Signal("working")),
