@@ -25,7 +25,7 @@ The redesigned Windows Settings window puts **Pet**, **Behavior**, **Rules**, **
 
 | Pet and live preview | Harnesses and activity |
 | :---: | :---: |
-| [![Pet settings with Pip in the light System palette](docs/images/pet.png)](docs/images/pet.png) | [![Harnesses in the dark palette with a preview of an approval bubble](docs/images/agents.png)](docs/images/agents.png) |
+| [![Pet settings with Pip in the light System palette](docs/images/pet.png)](docs/images/pet.png) | [![Harnesses and activity in the light System palette with an approval bubble preview](docs/images/agents.png)](docs/images/agents.png) |
 | Pick a pet, import a pack, or set Pip's home. | Connect a tool or try a reaction with every connection off. |
 
 | Behavior and shortcuts | Codex activity |
