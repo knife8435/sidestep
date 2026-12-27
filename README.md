@@ -23,15 +23,32 @@ Meet Pip. Move your pointer close and Pip scoots aside. Once the pointer moves a
 
 The redesigned Windows Settings window puts **Pet**, **Behavior**, **Rules**, **Harnesses**, **Accessibility**, and **System** in a sidebar. The live preview shows how your pet looks with the current opacity, motion, and bubble colors.
 
-| Pet and live preview | Harnesses and activity |
-| :---: | :---: |
-| [![Pet settings with Pip in the light System palette](docs/images/pet.png)](docs/images/pet.png) | [![Harnesses and activity in the light System palette with an approval bubble preview](docs/images/agents.png)](docs/images/agents.png) |
-| Pick a pet, import a pack, or set Pip's home. | Connect a tool or try a reaction with every connection off. |
-
-| Behavior and shortcuts | Codex activity |
-| :---: | :---: |
-| [![Behavior page with cursor dodge, fullscreen and screenshot controls, and global shortcuts](docs/images/desktop.png)](docs/images/desktop.png) | [![Harnesses page with a simulated Codex command bubble, While Active selected, and the Local API off](docs/images/codex.png)](docs/images/codex.png) |
-| Tune dodge speed and return delay, hide during fullscreen or screenshots, and assign global shortcuts. | Preview a command bubble and choose how long activity stays visible. |
+<table>
+  <tr>
+    <th scope="col" width="50%">Pet and live preview</th>
+    <th scope="col" width="50%">Harnesses and activity</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/pet.png"><img src="docs/images/pet.png" width="450" alt="Pet settings with Pip in the light System palette"></a></td>
+    <td align="center"><a href="docs/images/agents.png"><img src="docs/images/agents.png" width="450" alt="Harnesses and activity in the light System palette with an approval bubble preview"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Pick a pet, import a pack, or set Pip's home.</td>
+    <td align="center">Connect a tool or try a reaction with every connection off.</td>
+  </tr>
+  <tr>
+    <th scope="col">Behavior and shortcuts</th>
+    <th scope="col">Codex activity</th>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/images/desktop.png"><img src="docs/images/desktop.png" width="450" alt="Behavior page with cursor dodge, fullscreen and screenshot controls, and global shortcuts"></a></td>
+    <td align="center"><a href="docs/images/codex.png"><img src="docs/images/codex.png" width="450" alt="Harnesses page with a simulated Codex command bubble, While Active selected, and the Local API off"></a></td>
+  </tr>
+  <tr>
+    <td align="center">Tune dodge speed and return delay, hide during fullscreen or screenshots, and assign global shortcuts.</td>
+    <td align="center">Preview a command bubble and choose how long activity stays visible.</td>
+  </tr>
+</table>
 
 **System** follows Windows light or dark mode using Sidestep's ivory, plum, and orange palette. You can also choose **Light**, **Dark**, **Custom**, or **Follow Sprite**. Windows contrast themes take precedence.
 
