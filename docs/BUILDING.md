@@ -1,6 +1,6 @@
 # Build Sidestep
 
-Use Windows x64. The executable includes Pip, the tray icon, the settings artwork and the WebP decoder. You can compile the checked-in assets without Node.js.
+Use Windows x64 for the desktop app and release packages. The executable includes Pip, the tray icon, the settings artwork and the WebP decoder. You can compile the checked-in assets without Node.js. See [Desktop platforms](PLATFORMS.md) for the macOS and Linux X11 preview builds.
 
 ## Prerequisites
 
@@ -41,16 +41,16 @@ rustup component add rustfmt clippy
 .\scripts\verify.ps1
 ```
 
-This checks formatting and Clippy, runs adapter tests, then runs the optimized Rust suite against a temporary update server. For one quick pass without the mock server, use `cargo test --locked --release`. Tests that require the server skip their network steps in that mode.
+This checks formatting and Clippy, runs adapter tests, then runs the optimized Rust suite against a temporary update server. For a quick pass without the mock update server, use `cargo test --locked --release -- --test-threads=1`. Tests that require the update server skip their network steps in that mode. Listener tests still need access to loopback.
 
 For focused checks, run these commands. They simulate foreground coverage, hotkey conflicts and GitHub responses. The portable restart test replaces a running copy of the test binary in a temporary folder. Setup tests check downloads and restart decisions without installing anything.
 
 ```powershell
-cargo test --locked --release -- fullscreen hotkey shortcut
-cargo test --locked --release --features standalone --bin Sidestep -- capture battery bubble petdex
-cargo test --locked --release -- pet_menu_survives tray_menu_keeps
-cargo test --locked --release -- update:: apply:: restart::
-cargo test --locked --release --features web-setup --bin SidestepSetup
+cargo test --locked --release --lib -- --test-threads=1
+cargo test --locked --release --bin Sidestep -- fullscreen hotkey shortcut --test-threads=1
+cargo test --locked --release --features standalone --bin Sidestep -- capture battery bubble petdex --test-threads=1
+cargo test --locked --release --bin Sidestep -- update:: apply:: restart:: --test-threads=1
+cargo test --locked --release --features web-setup --bin SidestepSetup -- --test-threads=1
 ```
 
 ## Build the Windows downloads
@@ -77,21 +77,30 @@ The verification commands serve the portable EXE from a local update server and 
 
 | Path | What lives there |
 | --- | --- |
-| `src/main.rs`, `src/app.rs` | Startup, event loop, signals and commands |
+| `src/core/` | Shared preferences, localization, visibility, motion, cadence, events, manifests and colors |
+| `locales/` | Embedded English catalog and optional translation catalogs |
+| `src/platform/`, `src/platform.rs` | Win32 backend and native AppKit and X11 preview adapters |
+| `src/main.rs`, `src/app.rs` | Startup, Windows event loop, signals and commands |
 | `src/startup.rs` | Optional per-user Windows Startup shortcut, target checks and removal |
-| `src/layer.rs`, `src/motion.rs`, `src/position.rs` | Transparent overlay, cursor avoidance and monitor placement |
+| `src/layer.rs`, `src/motion.rs`, `src/position.rs` | Win32 overlay, cursor and monitor positions, and desktop motion integration |
 | `src/fullscreen.rs`, `src/hotkeys.rs`, `src/native.rs` | Foreground monitor checks, global shortcuts and Win32 messages |
 | `src/capture.rs`, `src/battery.rs` | Screenshot suppression, power status and animation timing |
 | `src/dashboard/`, `src/menu.rs`, `src/config.rs` | Settings, native menus and saved preferences |
 | `src/sprites/`, `assets/pip/` | Image decoding, sprite packs, animation and original artwork |
 | `src/petdex.rs`, `src/dialogs.rs` | Petdex link validation, clipboard import and temporary ZIP downloads |
-| `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Event priority, local HTTP and agent connections |
+| `src/activity.rs`, `src/feed.rs`, `src/hooks.rs` | Windows activity rendering, local HTTP integration and agent connections |
 | `src/update.rs`, `src/download.rs`, `updates/` | Update checks, shared WinHTTP downloads and the local test server |
 | `src/apply.rs`, `src/restart.rs`, `src/setup/upgrade.rs` | Portable replacement and rollback, process handoff and installed upgrades |
 | `src/setup/`, `scripts/setup-msi.ps1`, `scripts/test-msi.ps1` | Web installer, per-user Windows Installer database and package checks |
 | `scripts/test-downloads.ps1` | Local Setup and EXE verification and corruption tests |
 | `build.rs`, `sidestep.rc`, `resources/` | Generate Windows resources from Cargo, including the optional [hotfix revision](RELEASING.md#build-and-check-the-downloads) |
 | `third_party/libwebp/` | Embedded decoder DLLs, hashes and license |
+
+## Add a Settings language
+
+Add a UTF-8 JSON file in `locales/` named with the language tag, such as `fr.json` or `pt-BR.json`. Use the same structure as [`en.json`](../locales/en.json). Set `name` to the language's display name and translate the values in `strings`. Keep the keys and named placeholders such as `{agent}` unchanged.
+
+The next build embeds the file and adds it to **System → Language** without Rust changes. With **System** selected, Sidestep tries the system language tag and then shorter tags such as `pt` for `pt-BR`. Missing or blank translations use English. Text sent by an external harness stays as supplied.
 
 ## Regenerate the artwork
 
@@ -103,4 +112,15 @@ node .\assets\pip\meadow.cjs
 node .\assets\branding\generate.cjs
 ```
 
-The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app. For settings images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --locked --release render_all_tabs`. Review `Light-125.png`, `Dark-reaction.png` and `Light-desktop.png` before copying them into `docs/images/` as `pet.png`, `agents.png` and `desktop.png` respectively. Remove the environment variable when finished.
+The [logo](../assets/branding/logo.png) and [GitHub social preview](../assets/branding/social-preview.png) come from the same pixel art as the app.
+
+For Settings and bubble images, set `$env:SIDESTEP_RENDER_DIR` to a scratch folder and run `cargo test --locked --release --bin Sidestep -- dashboard::tests:: --test-threads=1`. Review the exports before copying them to `docs/images/`. Remove the environment variable when finished.
+
+| Render | Documentation image |
+| --- | --- |
+| `Logo-Light-125.png` | `pet.png` |
+| `Logo-Dark-reaction.png` | `agents.png` |
+| `Codex-running-125.png` | `codex.png` |
+| `Logo-Light-behavior.png` | `desktop.png` |
+| `Sprite-bubble.png` | `bubble-sprite.png` |
+| `Contrast-bubble.png` | `bubble-contrast.png` |
