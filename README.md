@@ -20,7 +20,7 @@ Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Onc
 
 Sidestep runs offline without an AI account or API key. Connect a coding tool if you'd like your pet to react when work starts, an approval is waiting or a task finishes.
 
-> **[New in v1.0.3](CHANGELOG.md#103)** · Pip can hide during screenshots, slow down on battery and show speech bubbles for agent activity. You can also [import a Petdex link](docs/PETS.md#import-from-petdex).
+> **[New in v1.0.4](CHANGELOG.md#104)** · Hide the pet in selected apps, adjust motion and opacity, and use Windows high contrast. Speech bubbles match the current sprite, and Windows Codex hooks launch reliably from PowerShell.
 
 <p align="center">
   <img src="docs/images/pet.png" width="49%" alt="Pet settings in the light theme with Pip and four movement and size sliders">

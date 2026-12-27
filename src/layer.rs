@@ -19,6 +19,7 @@ struct Surface {
     pixels: *mut u8,
     size: SIZE,
     last: Option<Arc<[u8]>>,
+    opacity: Option<u8>,
 }
 impl Surface {
     fn new(w: i32, h: i32) -> Result<Self, String> {
@@ -57,6 +58,7 @@ impl Surface {
                 pixels: ptr.cast(),
                 size: SIZE { cx: w, cy: h },
                 last: None,
+                opacity: None,
             })
         }
     }
@@ -203,6 +205,7 @@ impl Layer {
         w: i32,
         h: i32,
         sharp: bool,
+        opacity: u8,
     ) -> Result<(), String> {
         if !self
             .surface
@@ -213,18 +216,18 @@ impl Layer {
         }
         let surface = self.surface.as_mut().unwrap();
         let hwnd = self.window.0;
-        if !surface
+        let frame_changed = !surface
             .last
             .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(p, &frame.pixels))
-        {
-            if !surface.copy(frame, sharp) {
-                return Err("Could not render the selected frame.".into());
-            }
+            .is_some_and(|p| Arc::ptr_eq(p, &frame.pixels));
+        if frame_changed && !surface.copy(frame, sharp) {
+            return Err("Could not render the selected frame.".into());
+        }
+        if frame_changed || surface.opacity != Some(opacity) {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: opacity,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             if unsafe {
@@ -244,7 +247,7 @@ impl Layer {
                 return Err(io::Error::last_os_error().to_string());
             }
             surface.last = Some(frame.pixels.clone());
-            self.at = at;
+            surface.opacity = Some(opacity);
         }
         if !self.visible || self.at.x != at.x || self.at.y != at.y {
             if unsafe {
@@ -277,7 +280,7 @@ mod tests {
         let hwnd = layer.window.0;
         let book = crate::sprites::PetEntry::pip().open(120, true).unwrap();
         let p = POINT { x: 25, y: 50 };
-        layer.draw(book.idle(), p, 112, 112, true).unwrap();
+        layer.draw(book.idle(), p, 112, 112, true, 100).unwrap();
         unsafe {
             let required = WS_EX_LAYERED
                 | WS_EX_TOOLWINDOW
@@ -304,7 +307,7 @@ mod tests {
             );
             assert_eq!(SendMessageW(hwnd, WM_NCHITTEST, 0, 0), HTCLIENT as isize);
             let moved = POINT { x: 83, y: 97 };
-            layer.draw(book.idle(), moved, 112, 112, true).unwrap();
+            layer.draw(book.idle(), moved, 112, 112, true, 100).unwrap();
             let mut rect = RECT::default();
             GetWindowRect(hwnd, &mut rect);
             assert_eq!(

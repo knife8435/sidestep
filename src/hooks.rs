@@ -153,6 +153,16 @@ fn apply(agent: &str, path: &Path, exe: &Path, mode: Mode) -> Result<bool> {
     validate(agent)?;
     let path = local(path)?;
     let exe = executable(agent, exe)?;
+    // PowerShell also treats these characters as double-quote delimiters.
+    // Still let users inspect and remove an older registration at this path.
+    if mode == Mode::Connect
+        && agent == "codex"
+        && exe.contains(['\u{201c}', '\u{201d}', '\u{201e}'])
+    {
+        return Err(
+            "The Sidestep path contains a quotation mark interpreted by PowerShell.".into(),
+        );
+    }
     if !path
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("json"))
@@ -216,7 +226,14 @@ fn events(agent: &str) -> &'static [(&'static str, &'static str)] {
 fn command(agent: &str, exe: &str, state: &str) -> String {
     match agent {
         "claude" => exe.to_string(),
-        "codex" => format!("\"{}\" --signal {agent} {state}", exe.replace('\\', "/")),
+        "codex" => {
+            // PowerShell parses a leading quoted path as a string expression.
+            // Leave the validated drive root bare so both cmd and PowerShell
+            // read the whole path as one command, even when it contains spaces.
+            let path = exe.replace('\\', "/");
+            let (drive, rest) = path.split_at(3);
+            format!(r#"{drive}"{rest}" --signal {agent} {state}"#)
+        }
         _ => format!("\"{exe}\" --signal {agent} {state}"),
     }
 }
@@ -227,7 +244,8 @@ fn entry(agent: &str, exe: &str, state: &str) -> String {
     if agent == "claude" {
         hook.push_str(&format!(r#","args":["--signal","claude","{state}"]"#));
     }
-    if agent != "antigravity" {
+    // A one-shot codex exec can exit before an asynchronous Stop runs.
+    if agent != "antigravity" && !(agent == "codex" && state == "done") {
         hook.push_str(r#","async":true"#);
     }
     hook.push_str(r#","timeout":3}"#);
@@ -264,9 +282,15 @@ fn owns(node: &Node, agent: &str, exe: &str, state: &str) -> bool {
         || !node
             .field("timeout")
             .is_some_and(|v| v.kind == b'#' && v.text == "3")
-        || !node
-            .field("command")
-            .is_some_and(|v| v.kind == b'"' && same_command(&v.text, &command(agent, exe, state)))
+        || !node.field("command").is_some_and(|v| {
+            v.kind == b'"'
+                && (same_command(&v.text, &command(agent, exe, state))
+                    || (agent == "codex"
+                        && same_command(
+                            &v.text,
+                            &format!("\"{}\" --signal codex {state}", exe.replace('\\', "/")),
+                        )))
+        })
     {
         return false;
     }
@@ -290,11 +314,18 @@ fn owns(node: &Node, agent: &str, exe: &str, state: &str) -> bool {
         })
 }
 
-fn handlers(list: &mut Node, agent: &str, exe: &str, state: &str, mode: Mode) -> Result<bool> {
+fn handlers(
+    list: &mut Node,
+    agent: &str,
+    exe: &str,
+    state: &str,
+    mode: Mode,
+) -> Result<(bool, bool)> {
     if list.kind != b'[' {
         return Err(BAD_SHAPE.into());
     }
     let mut present = false;
+    let mut changed = false;
     for item in &mut list.items {
         if item.kind != b'{' {
             return Err(BAD_SHAPE.into());
@@ -303,6 +334,7 @@ fn handlers(list: &mut Node, agent: &str, exe: &str, state: &str, mode: Mode) ->
             if owns(item, agent, exe, state) {
                 present = true;
                 item.removed = mode == Mode::Disconnect;
+                changed |= item.removed;
             }
             continue;
         }
@@ -322,10 +354,19 @@ fn handlers(list: &mut Node, agent: &str, exe: &str, state: &str, mode: Mode) ->
             if owns(action, agent, exe, state)
                 || (state == "interrupted" && owns(action, agent, exe, "idle"))
             {
-                present = true;
-                if mode == Mode::Disconnect {
+                // Keep old registrations discoverable for Disconnect. On an
+                // explicit Connect, replace them only if no current one exists.
+                let upgrade = mode == Mode::Connect
+                    && agent == "codex"
+                    && ((state == "done" && action.field("async").is_some())
+                        || action
+                            .field("command")
+                            .is_some_and(|c| c.text.starts_with('"')));
+                present |= !upgrade;
+                if mode == Mode::Disconnect || upgrade {
                     removed = true;
                     action.removed = true;
+                    changed = true;
                 }
             }
         }
@@ -336,7 +377,7 @@ fn handlers(list: &mut Node, agent: &str, exe: &str, state: &str, mode: Mode) ->
     if mode == Mode::Disconnect && present && list.empty() {
         list.removed = true;
     }
-    Ok(present)
+    Ok((present, changed))
 }
 
 fn merge(
@@ -363,10 +404,11 @@ fn merge(
     let mut missing = Vec::new();
     for &(event, state) in events(agent) {
         let mut list = group.as_deref_mut().and_then(|v| v.field_mut(event));
-        let present = match list.as_deref_mut() {
+        let (present, edited) = match list.as_deref_mut() {
             Some(value) => handlers(value, agent, exe, state, mode)?,
-            None => false,
+            None => (false, false),
         };
+        changed |= edited;
         connected &= present;
         if mode == Mode::Connect && !present {
             let item = entry(agent, exe, state);
@@ -375,8 +417,6 @@ fn merge(
             } else {
                 missing.push(format!("\"{event}\": [{item}]"));
             }
-            changed = true;
-        } else if mode == Mode::Disconnect && present {
             changed = true;
         }
     }

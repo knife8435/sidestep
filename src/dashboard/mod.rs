@@ -10,7 +10,9 @@ pub(crate) mod theme;
 mod window;
 
 use crate::sprites::{Book, PetEntry};
-pub use ink::{bubble, caption};
+#[cfg(test)]
+use ink::{bubble, caption};
+pub use ink::{bubble_with_sprite_color, caption_with_contrast};
 use std::path::PathBuf;
 pub use theme::is_dark;
 use windows_sys::Win32::Foundation::HWND;
@@ -31,6 +33,11 @@ pub struct View {
     pub auto_hide: bool,
     pub hide_capture: bool,
     pub battery_saver: bool,
+    pub app_hide_rules: Vec<String>,
+    pub reduced_motion: String,
+    pub pet_opacity: i32,
+    pub high_contrast: String,
+    pub contrast: Option<crate::accessibility::ContrastColors>,
     pub hotkeys: [String; 2],
     pub hotkey_conflicts: [bool; 2],
     pub theme: String,
@@ -52,6 +59,11 @@ pub enum Action {
     ToggleFullscreen,
     ToggleCapture,
     ToggleBatterySaver,
+    ToggleReducedMotion,
+    ToggleHighContrast,
+    SetOpacity(i32),
+    AddAppRule,
+    RemoveAppRule(String),
     SetHotkey(usize, String),
     ToggleLabels,
     SetActivityStyle { labels: bool, bubbles: bool },
@@ -120,8 +132,8 @@ impl Dashboard {
     }
 
     /// Returns true while the preview needs fast timer ticks.
-    pub fn preview(&self, book: &Book, now_ms: u64, dt: f64) -> bool {
-        self.0.preview(book, now_ms, dt)
+    pub fn preview(&self, book: &Book, now_ms: u64, dt: f64, reduced_motion: bool) -> bool {
+        self.0.preview(book, now_ms, dt, reduced_motion)
     }
 }
 

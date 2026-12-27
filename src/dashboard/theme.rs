@@ -70,6 +70,36 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn with_contrast(
+        dark: bool,
+        contrast: Option<crate::accessibility::ContrastColors>,
+    ) -> Self {
+        let Some(c) = contrast else {
+            return Self::new(dark);
+        };
+        Self {
+            dark,
+            paper: c.background,
+            card: c.background,
+            text: c.text,
+            muted: c.text,
+            line: c.text,
+            green: c.text,
+            press: c.text,
+            mint: c.background,
+            soft: c.background,
+            edge: c.text,
+            red: c.text,
+            pale: c.text,
+            on_green: c.background,
+            track: c.text,
+            hover: c.background,
+            close_hover: c.background,
+            border: c.text,
+            focus: c.text,
+        }
+    }
+
     pub fn new(dark: bool) -> Self {
         let color = |light, night| 0xff00_0000u32 | if dark { night } else { light };
         Self {

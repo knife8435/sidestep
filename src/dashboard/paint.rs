@@ -3,7 +3,8 @@
 
 use super::{
     controls::{
-        Control::*, Number, Page, Rect, Ui, H, MODIFIERS, SAMPLES, SCENE, SLIDERS, THEMES, W,
+        app_rule_row, Control::*, DesktopSection, Number, Page, Rect, Ui, APP_RULES_PER_PAGE, H,
+        MODIFIERS, SAMPLES, SCENE, SLIDERS, THEMES, W,
     },
     ink::{Ink, CENTER, LEFT, RIGHT, WRAP},
     theme::{accent, alpha},
@@ -80,6 +81,9 @@ impl Ui {
             if selected {
                 ink.fill(0x1821402d, Rect(x, 17, w, 32), 9);
                 ink.fill(c.card, Rect(x, 16, w, 32), 9);
+                if self.view.contrast.is_some() {
+                    ink.outline(c.text, 1., Rect(x, 16, w, 32), 9);
+                }
             } else if self.over(Tab(page)) {
                 ink.fill(c.hover, Rect(x, 16, w, 32), 9);
             }
@@ -124,7 +128,8 @@ impl Ui {
             bounds,
             self.pixel_art,
         );
-        ink.outline(0x3231684f, 1., SCENE, 16);
+        let contrast = self.view.contrast;
+        ink.outline(contrast.map_or(0x3231684f, |c| c.text), 1., SCENE, 16);
         if let Some(frame) = &self.preview_bubble {
             let h = (top + size / 6 - 84).clamp(40, 57);
             let w = frame.width * h / frame.height;
@@ -132,9 +137,13 @@ impl Ui {
             ink.frame(frame, Rect(x, 84, w, h), false);
         } else if let Some(active) = self.view.activity.as_ref().filter(|_| self.view.labels) {
             let width = (44 + (active.label.encode_utf16().count() as f64 * 6.7) as i32).min(298);
-            ink.fill(0xeb1b2e2b, Rect(192 - width / 2, 87, width, 27), 14);
+            let label = Rect(192 - width / 2, 87, width, 27);
+            ink.fill(contrast.map_or(0xeb1b2e2b, |c| c.background), label, 14);
+            if let Some(c) = contrast {
+                ink.outline(c.text, 1., label, 14);
+            }
             ink.dot(
-                accent(active.event.state.id),
+                contrast.map_or_else(|| accent(active.event.state.id), |c| c.text),
                 (208 - width / 2) as f32,
                 100.5,
                 3.5,
@@ -143,7 +152,7 @@ impl Ui {
                 &active.label,
                 12,
                 1,
-                0xffffffff,
+                contrast.map_or(0xffffffff, |c| c.text),
                 Rect(218 - width / 2, 86, width - 30, 28),
                 LEFT,
             );
@@ -270,14 +279,38 @@ impl Ui {
         };
         let c = self.colors;
         let (x, y) = (x + 5, y + 6);
+        let bounds = Rect(x, y, 42, 24);
+        let cx = (x + if on { 30 } else { 12 }) as f32;
+        if let Some(contrast) = self.view.contrast {
+            ink.fill(
+                if on {
+                    contrast.text
+                } else {
+                    contrast.background
+                },
+                bounds,
+                12,
+            );
+            ink.outline(contrast.text, 1., bounds, 12);
+            ink.dot(
+                if on {
+                    contrast.background
+                } else {
+                    contrast.text
+                },
+                cx,
+                (y + 12) as f32,
+                9.,
+            );
+            return;
+        }
         let bg = match (on, self.over(id)) {
             (true, true) => c.press,
             (true, false) => c.green,
             (false, true) => c.pale,
             (false, false) => c.track,
         };
-        ink.fill(bg, Rect(x, y, 42, 24), 12);
-        let cx = (x + if on { 30 } else { 12 }) as f32;
+        ink.fill(bg, bounds, 12);
         ink.dot(0x28000000, cx, (y + 13) as f32, 9.5);
         ink.dot(
             if on { c.on_green } else { 0xffffffff },
@@ -302,7 +335,7 @@ impl Ui {
         ink.fill(bg, r, 8);
         if editing {
             ink.outline(c.focus, 1.8, r, 8);
-        } else if self.over(Badge(number)) {
+        } else if self.over(Badge(number)) || self.view.contrast.is_some() {
             ink.outline(c.edge, 1., r, 8);
         }
         if !editing {
@@ -317,6 +350,33 @@ impl Ui {
                 CENTER,
             );
         }
+    }
+
+    fn slider(&self, ink: &Ink, number: Number) {
+        let c = self.colors;
+        let Rect(x, y, w, _) = number.track();
+        let y = y + 14;
+        let distance = number.progress(&self.view) * w as f32;
+        let knob = x as f32 + distance;
+        let track = Rect(x - 3, y - 3, w + 6, 6);
+        ink.fill(c.soft, track, 3);
+        ink.fill_f(
+            c.green,
+            (x - 3) as f32,
+            (y - 3) as f32,
+            distance + 3.,
+            6.,
+            3.,
+        );
+        if self.view.contrast.is_some() {
+            ink.outline(c.text, 1., track, 3);
+        }
+        if self.over(Track(number)) {
+            ink.dot(alpha(c.green, 40), knob, y as f32, 15.);
+        }
+        ink.dot(0x19000000, knob, (y + 1) as f32, 10.);
+        ink.dot(c.green, knob, y as f32, 9.);
+        ink.dot(c.on_green, knob, y as f32, 6.25);
     }
 
     fn pet_controls(&self, ink: &Ink) {
@@ -343,27 +403,7 @@ impl Ui {
                 LEFT,
             );
             self.badge(ink, number);
-            let Rect(x, y, w, _) = number.track();
-            let y = y + 14;
-            let distance = number.progress(&self.view) * w as f32;
-            let knob = x as f32 + distance;
-            ink.fill(c.soft, Rect(x - 3, y - 3, w + 6, 6), 3);
-            if enabled {
-                ink.fill_f(
-                    c.green,
-                    (x - 3) as f32,
-                    (y - 3) as f32,
-                    distance + 3.,
-                    6.,
-                    3.,
-                );
-                if self.over(Track(number)) {
-                    ink.dot(alpha(c.green, 40), knob, y as f32, 15.);
-                }
-            }
-            ink.dot(0x19000000, knob, (y + 1) as f32, 10.);
-            ink.dot(if enabled { c.green } else { c.pale }, knob, y as f32, 9.);
-            ink.dot(c.on_green, knob, y as f32, 6.25);
+            self.slider(ink, number);
         }
         ink.fill(c.line, Rect(406, 318, 330, 1), 0);
         ink.text(
@@ -410,7 +450,47 @@ impl Ui {
 
     fn desktop_controls(&self, ink: &Ink) {
         let c = self.colors;
-        for (id, title, detail, enabled) in [
+        for (section, title) in [
+            (DesktopSection::Behavior, "Behavior"),
+            (DesktopSection::Accessibility, "Accessibility"),
+            (DesktopSection::AppRules, "App rules"),
+        ] {
+            let id = Section(section);
+            let Some(r) = self.area(id) else { continue };
+            let selected = self.desktop_section == section;
+            ink.fill(
+                if selected {
+                    c.mint
+                } else if self.over(id) {
+                    c.hover
+                } else {
+                    c.soft
+                },
+                r,
+                9,
+            );
+            if selected {
+                ink.outline(c.edge, 1., r, 9);
+            }
+            ink.text(
+                title,
+                13,
+                1,
+                if selected { c.green } else { c.muted },
+                r,
+                CENTER,
+            );
+        }
+        match self.desktop_section {
+            DesktopSection::Behavior => self.desktop_behavior(ink),
+            DesktopSection::Accessibility => self.desktop_accessibility(ink),
+            DesktopSection::AppRules => self.desktop_app_rules(ink),
+        }
+    }
+
+    fn desktop_behavior(&self, ink: &Ink) {
+        let c = self.colors;
+        for (i, (id, title, detail, enabled)) in [
             (
                 Fullscreen,
                 "Hide in fullscreen",
@@ -420,7 +500,7 @@ impl Ui {
             (
                 HideCapture,
                 "Hide during screenshots",
-                "Keep your pet out of Snipping Tool captures.",
+                "Keep the pet out of Snipping Tool captures.",
                 self.view.hide_capture,
             ),
             (
@@ -429,21 +509,22 @@ impl Ui {
                 "Use fewer frames and cursor checks on battery.",
                 self.view.battery_saver,
             ),
-        ] {
-            let Some(Rect(_, y, ..)) = self.area(id) else {
-                continue;
-            };
-            ink.text(title, 15, 1, c.text, Rect(406, y - 4, 276, 24), LEFT);
-            ink.text(detail, 13, 0, c.muted, Rect(406, y + 18, 276, 20), LEFT);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 108 + i as i32 * 49;
+            ink.text(title, 15, 1, c.text, Rect(406, y, 276, 24), LEFT);
+            ink.text(detail, 13, 0, c.muted, Rect(406, y + 21, 276, 19), LEFT);
             self.toggle(ink, id, enabled);
         }
-        ink.fill(c.line, Rect(406, 239, 330, 1), 0);
+        ink.fill(c.line, Rect(406, 269, 330, 1), 0);
         ink.text(
             "Global shortcuts",
             19,
             2,
             c.text,
-            Rect(406, 244, 330, 29),
+            Rect(406, 276, 330, 29),
             LEFT,
         );
         for (i, title) in ["Show or hide pet", "Bring pet home"]
@@ -516,14 +597,13 @@ impl Ui {
                 );
             }
         }
-        ink.fill(c.line, Rect(406, 376, 330, 1), 0);
         if self.recording.is_some() {
             ink.text(
                 "Press a shortcut or choose modifiers first.",
                 13,
                 1,
                 c.text,
-                Rect(406, 377, 330, 25),
+                Rect(406, 396, 330, 23),
                 LEFT,
             );
             for (mask, label) in MODIFIERS {
@@ -570,26 +650,172 @@ impl Ui {
                 } else {
                     c.muted
                 },
-                Rect(406, 438, 330, 26),
+                Rect(406, 441, 330, 26),
                 LEFT,
             );
         } else {
             ink.text(
                 "Click a shortcut to set or change it.",
+                13,
+                1,
+                c.muted,
+                Rect(406, 397, 330, 24),
+                LEFT,
+            );
+        }
+    }
+
+    fn desktop_accessibility(&self, ink: &Ink) {
+        let c = self.colors;
+        ink.text(
+            "Accessibility",
+            20,
+            2,
+            c.text,
+            Rect(406, 117, 330, 30),
+            LEFT,
+        );
+        ink.text(
+            "Use system preferences or choose a setting.",
+            13,
+            0,
+            c.muted,
+            Rect(406, 147, 330, 24),
+            LEFT,
+        );
+        for (id, title, detail, value) in [
+            (
+                ReducedMotion,
+                "Reduced motion",
+                "Pause dodge and sprite animation",
+                self.view.reduced_motion.as_str(),
+            ),
+            (
+                HighContrast,
+                "High contrast",
+                "Use higher-contrast colors",
+                self.view.high_contrast.as_str(),
+            ),
+        ] {
+            let Some(r) = self.area(id) else { continue };
+            let y = r.1 - 1;
+            ink.text(title, 15, 1, c.text, Rect(406, y, 136, 23), LEFT);
+            ink.text(detail, 12, 0, c.muted, Rect(406, y + 22, 145, 37), WRAP);
+            ink.fill(if self.over(id) { c.mint } else { c.soft }, r, 9);
+            ink.outline(if self.over(id) { c.edge } else { c.line }, 1., r, 9);
+            ink.text(value, 13, 1, c.green, r, CENTER);
+        }
+        ink.text("Pet opacity", 15, 1, c.text, Rect(406, 307, 215, 25), LEFT);
+        self.badge(ink, Number::Opacity);
+        let n = Number::Opacity;
+        self.slider(ink, n);
+        ink.text("35% to 100%", 12, 0, c.muted, Rect(406, 358, 330, 21), LEFT);
+    }
+
+    fn desktop_app_rules(&self, ink: &Ink) {
+        let c = self.colors;
+        ink.text(
+            "Hide for selected apps",
+            19,
+            2,
+            c.text,
+            Rect(406, 111, 208, 29),
+            LEFT,
+        );
+        if let Some(r) = self.area(AddAppRule) {
+            let over = self.over(AddAppRule);
+            ink.fill(if over { c.mint } else { c.soft }, r, 9);
+            ink.outline(if over { c.edge } else { c.line }, 1., r, 9);
+            ink.icon("plus", (r.0 + 16) as f32, (r.1 + 17) as f32, c.green, 0.82);
+            ink.text(
+                "Add app",
+                13,
+                1,
+                c.green,
+                Rect(r.0 + 27, r.1, r.2 - 30, r.3),
+                LEFT,
+            );
+        }
+        ink.text(
+            "Match the foreground executable name. Manual Hide always wins.",
+            12,
+            0,
+            c.muted,
+            Rect(406, 148, 330, 31),
+            WRAP,
+        );
+        if self.view.app_hide_rules.is_empty() {
+            ink.text(
+                "No app rules yet.",
                 14,
                 1,
-                c.text,
-                Rect(406, 387, 330, 26),
+                c.muted,
+                Rect(406, 204, 330, 26),
                 LEFT,
             );
             ink.text(
-                "Use Ctrl or Alt with a letter, number or F1–F11.\nYou can also add Shift.",
-                13,
+                "Add a rule to hide Sidestep over a game or app.",
+                12,
                 0,
                 c.muted,
-                Rect(406, 411, 330, 50),
+                Rect(406, 230, 330, 42),
                 WRAP,
             );
+        }
+        let start = self.app_rule_page * APP_RULES_PER_PAGE;
+        let count = self.view.app_hide_rules.len();
+        for (i, rule) in self
+            .view
+            .app_hide_rules
+            .iter()
+            .skip(start)
+            .take(APP_RULES_PER_PAGE)
+            .enumerate()
+        {
+            let row = app_rule_row(i);
+            let y = row.1;
+            ink.fill(c.soft, row, 9);
+            ink.text(rule, 13, 1, c.text, Rect(418, y, 270, 38), LEFT);
+            let remove_id = RemoveAppRule(start + i);
+            if let Some(remove) = self.area(remove_id) {
+                if self.over(remove_id) {
+                    ink.fill(c.close_hover, remove, 8);
+                }
+                ink.icon(
+                    "close",
+                    (remove.0 + remove.2 / 2) as f32,
+                    (remove.1 + remove.3 / 2) as f32,
+                    if self.over(remove_id) { c.red } else { c.muted },
+                    0.82,
+                );
+            }
+        }
+        if count > APP_RULES_PER_PAGE {
+            ink.text(
+                &format!(
+                    "{}–{} of {count}",
+                    start + 1,
+                    (start + APP_RULES_PER_PAGE).min(count)
+                ),
+                12,
+                0,
+                c.muted,
+                Rect(406, 453, 178, 24),
+                LEFT,
+            );
+            for (id, icon) in [(AppRulesPrevious, "up"), (AppRulesNext, "down")] {
+                if let Some(r) = self.area(id) {
+                    ink.fill(if self.over(id) { c.mint } else { c.soft }, r, 7);
+                    ink.outline(c.line, 1., r, 7);
+                    ink.icon(
+                        icon,
+                        (r.0 + r.2 / 2) as f32,
+                        (r.1 + r.3 / 2) as f32,
+                        c.text,
+                        0.88,
+                    );
+                }
+            }
         }
     }
 
@@ -722,11 +948,11 @@ impl Ui {
         };
         let c = self.colors;
         if selected || self.over(id) {
-            ink.fill(
-                if selected { c.card } else { c.hover },
-                Rect(x, y + 1, w, h - 2),
-                8,
-            );
+            let area = Rect(x, y + 1, w, h - 2);
+            ink.fill(if selected { c.card } else { c.hover }, area, 8);
+            if selected && self.view.contrast.is_some() {
+                ink.outline(c.text, 1., area, 8);
+            }
         }
         ink.text(
             title,

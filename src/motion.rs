@@ -32,6 +32,12 @@ fn near(px: f64, dy: f64, a: f64, b: f64, w: f64, margin: f64) -> bool {
 }
 
 impl Motion {
+    /// Stop immediately at the saved home position for reduced-motion mode.
+    pub fn settle_home(&mut self) {
+        self.x = self.home;
+        self.rest();
+    }
+
     pub fn reset(&mut self, home: f64, min: f64, max: f64) {
         (self.left, self.right) = if min > max {
             let midpoint = (min + max) / 2.;

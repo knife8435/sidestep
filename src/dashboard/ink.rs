@@ -557,7 +557,18 @@ fn surface<T>(w: i32, h: i32, draw: impl FnOnce(*mut gp::GpGraphics) -> T) -> Op
     Some((result, pixels))
 }
 
+#[cfg(test)]
 pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Frame> {
+    caption_with_contrast(label, detail, state, scale, None)
+}
+
+pub fn caption_with_contrast(
+    label: &str,
+    detail: &str,
+    state: &str,
+    scale: f32,
+    contrast: Option<crate::accessibility::ContrastColors>,
+) -> Option<Frame> {
     if !scale.is_finite() || !(0.5..=8.).contains(&scale) {
         return None;
     }
@@ -597,12 +608,16 @@ pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Fra
         gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
         gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintAntiAliasGridFit);
         let path = Path::rounded(1., 1., (width - 2) as f32, (height - 2) as f32, 14. * scale);
-        let bg = Brush::new(0xf41e2d2d);
-        let border = Pen::new(0x66ffffff, scale.max(1.), false);
+        let bg = Brush::new(contrast.map_or(0xf41e2d2d, |c| c.background));
+        let border = Pen::new(
+            contrast.map_or(0x66ffffff, |c| c.text),
+            scale.max(1.),
+            false,
+        );
         gp::GdipFillPath(g, bg.0, path.0);
         gp::GdipDrawPath(g, border.0, path.0);
         let cy = (if detailed { 16.5 } else { 15.5 }) * scale;
-        let dot = Brush::new(super::theme::accent(state));
+        let dot = Brush::new(contrast.map_or_else(|| super::theme::accent(state), |c| c.text));
         gp::GdipFillEllipse(
             g,
             dot.0,
@@ -640,22 +655,42 @@ pub fn caption(label: &str, detail: &str, state: &str, scale: f32) -> Option<Fra
                 brush.0,
             );
         };
-        line(&label, &font, 0xffffffff, cy - 11. * scale, 22. * scale);
-        line(&detail, &small, 0xffdaebe6, 25. * scale, 18. * scale);
+        line(
+            &label,
+            &font,
+            contrast.map_or(0xffffffff, |c| c.text),
+            cy - 11. * scale,
+            22. * scale,
+        );
+        line(
+            &detail,
+            &small,
+            contrast.map_or(0xffdaebe6, |c| c.text),
+            25. * scale,
+            18. * scale,
+        );
     })?;
-    Some(Frame {
-        width,
-        height,
-        pixels: pixels.into(),
-    })
+    Some(Frame::new(width, height, pixels))
 }
 
 /// Place the pointer after measuring the text, including when the monitor
 /// clamps the balloon horizontally or forces it below the pet.
+#[cfg(test)]
 pub fn bubble(
     active: &crate::activity::Activity,
     scale: f32,
     dark: bool,
+    pointer: impl FnOnce(i32, i32) -> (i32, bool),
+) -> Option<Frame> {
+    bubble_with_sprite_color(active, None, scale, dark, None, pointer)
+}
+
+pub fn bubble_with_sprite_color(
+    active: &crate::activity::Activity,
+    sprite_color: Option<u32>,
+    scale: f32,
+    dark: bool,
+    contrast: Option<crate::accessibility::ContrastColors>,
     pointer: impl FnOnce(i32, i32) -> (i32, bool),
 ) -> Option<Frame> {
     use super::theme::{accent, Palette};
@@ -714,6 +749,29 @@ pub fn bubble(
     let (tip, below) = pointer(width, height);
     let tip = (tip as f32).clamp(22. * scale, width as f32 - 22. * scale);
     let colors = Palette::new(dark);
+    let state_accent = if dark {
+        accent(event.state.id)
+    } else {
+        match event.state.id {
+            "needs_approval" | "interrupted" => 0xffb56a10,
+            "error" => colors.red,
+            "done" => colors.green,
+            "editing" | "running" => 0xff7555bb,
+            _ => 0xff237993,
+        }
+    };
+    let fallback = contrast.map_or(
+        crate::sprite_color::BubblePalette {
+            background: colors.card,
+            border: colors.border,
+            accent: state_accent,
+            text: colors.text,
+            muted: colors.muted,
+        },
+        |c| crate::sprite_color::contrast_palette(c.background, c.text, c.selection),
+    );
+    let colors =
+        crate::sprite_color::derive_palette(sprite_color, dark, contrast.is_some(), fallback);
     let (_, pixels) = surface(width, height, |g| unsafe {
         gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
         gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintAntiAliasGridFit);
@@ -744,22 +802,11 @@ pub fn bubble(
         }
         corner(left, bottom - 2. * radius, 90.);
         gp::GdipClosePathFigure(path.0);
-        gp::GdipFillPath(g, Brush::new(colors.card).0, path.0);
+        gp::GdipFillPath(g, Brush::new(colors.background).0, path.0);
         gp::GdipDrawPath(g, Pen::new(colors.border, scale, true).0, path.0);
-        let dot = if dark {
-            accent(event.state.id)
-        } else {
-            match event.state.id {
-                "needs_approval" | "interrupted" => 0xffb56a10,
-                "error" => colors.red,
-                "done" => colors.green,
-                "editing" | "running" => 0xff7555bb,
-                _ => 0xff237993,
-            }
-        };
         gp::GdipFillEllipse(
             g,
-            Brush::new(dot).0,
+            Brush::new(colors.accent).0,
             pad,
             top + 13. * scale,
             7. * scale,
@@ -796,9 +843,5 @@ pub fn bubble(
             Brush::new(colors.text).0,
         );
     })?;
-    Some(Frame {
-        width,
-        height,
-        pixels: pixels.into(),
-    })
+    Some(Frame::new(width, height, pixels))
 }

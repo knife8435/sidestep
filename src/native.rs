@@ -226,7 +226,9 @@ unsafe extern "system" fn layer(hwnd: HWND, msg: u32, w: usize, l: isize) -> isi
                 push(Notice::PetMenu(p));
             }
         }
-        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED => push(Notice::Display),
+        WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+            push(Notice::Display)
+        }
         // Broadcasts reach the top-level overlay, not the message-only receiver.
         WM_POWERBROADCAST => {
             if matches!(

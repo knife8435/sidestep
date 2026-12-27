@@ -22,7 +22,7 @@
       { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
     ],
     "Stop": [
-      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "async": true, "timeout": 3 }] }
+      { "hooks": [{ "type": "command", "command": "node \"C:/Sidestep/adapters/hook.cjs\" codex", "timeout": 3 }] }
     ]
   }
 }

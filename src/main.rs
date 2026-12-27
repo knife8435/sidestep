@@ -1,7 +1,9 @@
 #![windows_subsystem = "windows"]
 
+mod accessibility;
 mod activity;
 mod app;
+mod app_rules;
 mod apply;
 mod battery;
 mod capture;
@@ -20,6 +22,7 @@ mod native;
 mod petdex;
 mod position;
 mod restart;
+mod sprite_color;
 mod sprites;
 mod startup;
 mod update;

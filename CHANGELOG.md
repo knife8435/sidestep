@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.4
+
+- **Desktop → App rules** hides the pet and its caption while a selected app is in front. Manual Hide and the other visibility settings still apply.
+- **Desktop → Accessibility** adds reduced motion, high contrast and an adjustable pet opacity. Reduced motion and high contrast follow Windows by default.
+- Speech bubbles use colors from the visible sprite. They use the theme palette if the sprite has no usable color and use the contrast palette whenever high contrast is active.
+- Fixed Windows Codex hooks that PowerShell rejected before launching Sidestep. [Reconnect existing hooks](docs/USAGE.md#optional-agent-reactions) with the updated build and review them in Codex.
+- Codex now waits for the completion command in both the built-in connection and the optional HTTP preset so a one-shot CLI run can deliver `done` before exiting.
+
 ## 1.0.3
 
 - **Desktop → Hide during screenshots** temporarily hides the pet and its caption during Windows screen selection. Your manual visibility choice stays in effect.

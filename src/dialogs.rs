@@ -71,6 +71,27 @@ pub fn files(hwnd: HWND) -> Vec<PathBuf> {
         files
     }
 }
+pub fn executable(hwnd: HWND) -> Option<String> {
+    let mut buffer = vec![0u16; 32_768];
+    let mut picker = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrTitle: w!("Choose an application to hide Sidestep over"),
+        lpstrFilter: w!("Applications\0*.exe\0"),
+        nFilterIndex: 1,
+        lpstrFile: buffer.as_mut_ptr(),
+        nMaxFile: buffer.len() as u32,
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if unsafe { GetOpenFileNameW(&mut picker) } == 0 {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0)?;
+    let full = String::from_utf16(&buffer[..end]).ok()?;
+    let leaf = full.rsplit(['\\', '/']).next()?;
+    Some(leaf.to_owned())
+}
 pub fn folder(hwnd: HWND) -> Option<PathBuf> {
     let picker = BROWSEINFOW {
         hwndOwner: hwnd,

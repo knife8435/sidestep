@@ -340,15 +340,35 @@ impl Drop for Feed {
 mod tests {
     use super::*;
     use std::ptr::null_mut;
-    fn send(port: u16, extra: &str, body: &str) -> String {
+    fn exchange(port: u16, request: &str) -> String {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        write!(socket,"POST /state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\n{extra}\r\n{body}",body.len()).unwrap();
+        // Send the small fixture together. A header-only rejection can close
+        // the connection before a separate body write reaches the server.
+        socket.write_all(request.as_bytes()).unwrap();
         let mut reply = String::new();
         socket.read_to_string(&mut reply).unwrap();
         reply
+    }
+    fn send(port: u16, extra: &str, body: &str) -> String {
+        exchange(port, &format!(
+            "POST /state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\n{extra}\r\n{body}",
+            body.len()
+        ))
+    }
+    #[test]
+    fn get_state_is_not_a_status_query() {
+        let feed = Feed::open(0, null_mut(), 0).unwrap();
+        let port = feed.port;
+        let reply = exchange(
+            port,
+            &format!("GET /state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert!(reply.starts_with("HTTP/1.1 404 "));
+        assert!(reply.ends_with(r#"{"ok":false}"#));
+        assert!(feed.rx.try_recv().is_err());
     }
     #[test]
     fn http_cycle_and_conflict() {

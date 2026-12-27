@@ -169,8 +169,9 @@ function commands(source) {
       assert.deepEqual(hook.args, cli);
     } else {
       assert.equal(hook.timeout, { codex: 3, claude: 3, gemini: 1500, antigravity: 2 }[source]);
-      const background = source === 'codex' || (source === 'claude' && event !== 'Interrupt');
-      assert.equal(hook.async, background ? true : undefined);
+      const background = (source === 'codex' && event !== 'Stop') ||
+        (source === 'claude' && event !== 'Interrupt');
+      assert.equal(hook.async, background ? true : undefined, source + ' ' + event + ' async');
       if (source === 'claude') {
         assert.equal(hook.command, 'node');
         assert.deepEqual(hook.args, cli);

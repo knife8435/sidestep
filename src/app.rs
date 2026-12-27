@@ -7,6 +7,7 @@ pub(crate) use modal::during_modal;
 mod tests;
 
 use crate::{
+    accessibility::{self, ContrastColors, SystemPreferences},
     activity::{self, Activity, Board, Event, AGENTS},
     battery, capture,
     config::{Preferences, Save},
@@ -63,10 +64,17 @@ pub struct App {
     label: Option<Layer>,
     caption: Option<Frame>,
     caption_tip: i32,
+    caption_below: bool,
+    caption_color: Option<u32>,
     // The tray and Settings always report the user's choice independently of
     // whether the foreground window temporarily suppresses both layers.
     visible: bool,
     fullscreen: bool,
+    app_rule_hidden: bool,
+    reduced_motion: bool,
+    contrast: Option<ContrastColors>,
+    dark: bool,
+    system_accessibility: SystemPreferences,
     capture: capture::Capture,
     capturing: bool,
     unplugged: bool,
@@ -158,8 +166,15 @@ impl App {
             label: None,
             caption: None,
             caption_tip: 0,
+            caption_below: false,
+            caption_color: None,
             visible: true,
             fullscreen: false,
+            app_rule_hidden: false,
+            reduced_motion: false,
+            contrast: None,
+            dark: false,
+            system_accessibility: SystemPreferences::default(),
             capture: capture::Capture::default(),
             capturing: false,
             unplugged: battery::unplugged(),
@@ -188,6 +203,7 @@ impl App {
             receiver,
             exiting: false,
         };
+        host.refresh_accessibility();
         if host.options.local_api {
             host.bind(host.options.local_api_port);
         }
@@ -237,6 +253,34 @@ impl App {
         self.sync();
         self.wake();
     }
+    fn refresh_accessibility(&mut self) {
+        self.system_accessibility = accessibility::system_preferences();
+        self.apply_accessibility();
+    }
+    fn apply_accessibility(&mut self) {
+        let system = self.system_accessibility;
+        let reduced = accessibility::resolve(&self.options.reduced_motion, system.reduced_motion);
+        if reduced != self.reduced_motion {
+            self.position.motion.settle_home();
+            self.playback = Playback::default();
+            self.welcome = 0;
+            self.reduced_motion = reduced;
+        }
+        let dark = dashboard::is_dark(&self.options.theme);
+        let contrast = accessibility::resolve(&self.options.high_contrast, system.high_contrast)
+            .then(|| {
+                if system.high_contrast && !cfg!(test) {
+                    ContrastColors::system()
+                } else {
+                    ContrastColors::fallback(dark)
+                }
+            });
+        if self.contrast != contrast || self.dark != dark {
+            self.contrast = contrast;
+            self.dark = dark;
+            self.clear_caption();
+        }
+    }
     fn notify(&mut self, text: &str, error: bool) {
         if let Some(d) = &self.panel {
             d.notify(text, error);
@@ -257,6 +301,11 @@ impl App {
             auto_hide: self.options.auto_hide,
             hide_capture: self.options.hide_during_capture,
             battery_saver: self.options.battery_saver,
+            app_hide_rules: self.options.app_hide_rules.clone(),
+            reduced_motion: self.options.reduced_motion.clone(),
+            pet_opacity: self.options.pet_opacity,
+            high_contrast: self.options.high_contrast.clone(),
+            contrast: self.contrast,
             hotkeys: [
                 self.options.toggle_hotkey.clone(),
                 self.options.summon_hotkey.clone(),
@@ -302,7 +351,7 @@ impl App {
         self.read_startup();
         self.sync();
         if let Some(d) = &self.panel {
-            d.preview(&self.book, self.time(), 0.001);
+            d.preview(&self.book, self.time(), 0.001, self.reduced_motion);
             d.show();
             if let Some(text) = self.failure.take() {
                 d.notify(&text, true);
@@ -513,6 +562,7 @@ impl App {
             self.welcome = self.time() + 650;
         } else {
             self.fullscreen = false;
+            self.app_rule_hidden = false;
             self.capturing = false;
             self.capture = capture::Capture::default();
             self.hide_layers();
@@ -561,7 +611,12 @@ impl App {
         self.changed();
     }
     fn grab(&mut self, p: POINT) {
-        if !self.visible || self.fullscreen || self.capturing {
+        if !crate::app_rules::resolve_visibility(
+            self.visible,
+            self.fullscreen,
+            self.capturing,
+            self.app_rule_hidden,
+        ) {
             return;
         }
         let center = self.position.point();
@@ -649,11 +704,12 @@ impl App {
     }
     fn clear_caption(&mut self) {
         self.caption = None;
+        self.caption_color = None;
         if let Some(label) = &mut self.label {
             label.hide();
         }
     }
-    fn draw_caption(&mut self, at: POINT, now: u64) {
+    fn draw_caption(&mut self, at: POINT, now: u64, sprite_color: Option<u32>) {
         let Some(active) = self
             .current
             .as_ref()
@@ -673,26 +729,35 @@ impl App {
         // Reuse the rendered surface while moving. Only a clamped balloon
         // needs to adjust its pointer as the pet approaches a monitor edge.
         if self.options.speech_bubbles {
-            if self.caption.as_ref().is_none_or(|f| {
-                (pointer(f.width, f.height).0 - self.caption_tip).abs() > (9. * area.scale) as i32
-            }) {
-                self.caption = dashboard::bubble(
+            if self.caption_color != sprite_color
+                || self.caption.as_ref().is_none_or(|f| {
+                    let (tip, below) = pointer(f.width, f.height);
+                    below != self.caption_below
+                        || (tip - self.caption_tip).abs() > (9. * area.scale) as i32
+                })
+            {
+                self.caption_color = sprite_color;
+                self.caption = dashboard::bubble_with_sprite_color(
                     active,
+                    sprite_color,
                     area.scale as f32,
-                    dashboard::is_dark(&self.options.theme),
+                    self.dark,
+                    self.contrast,
                     |w, h| {
                         let (tip, below) = pointer(w, h);
                         self.caption_tip = tip;
+                        self.caption_below = below;
                         (tip, below)
                     },
                 );
             }
         } else if self.caption.is_none() {
-            self.caption = dashboard::caption(
+            self.caption = dashboard::caption_with_contrast(
                 &active.label,
                 &active.event.detail,
                 active.event.state.id,
                 area.scale as f32,
+                self.contrast,
             );
         }
         let Some(frame) = &self.caption else { return };
@@ -706,13 +771,23 @@ impl App {
         let w = frame.width.min(area.right - area.left);
         let h = frame.height.min(area.bottom - area.top);
         let (origin, _) = area.caption(at, side, w, h);
-        let _ = layer.draw(frame, origin, w, h, false);
+        let _ = layer.draw(frame, origin, w, h, false, 255);
     }
 
     fn tick(&mut self) -> Result<(), String> {
-        self.tick_with(fullscreen::active)
+        self.tick_with_snapshot(fullscreen::snapshot)
     }
+    #[cfg(test)]
     fn tick_with(&mut self, foreground_fullscreen: impl FnOnce() -> bool) -> Result<(), String> {
+        self.tick_with_snapshot(|_, _| fullscreen::Snapshot {
+            fullscreen: foreground_fullscreen(),
+            executable: None,
+        })
+    }
+    fn tick_with_snapshot(
+        &mut self,
+        sample: impl FnOnce(bool, bool) -> fullscreen::Snapshot,
+    ) -> Result<(), String> {
         let now = self.time();
         let dt = now.saturating_sub(self.last).max(1) as f64 / 1000.;
         self.last = now;
@@ -721,7 +796,7 @@ impl App {
         }
         self.activity(now);
         let was_capturing = self.capturing;
-        let was_suppressed = was_capturing || self.fullscreen;
+        let was_suppressed = was_capturing || self.fullscreen || self.app_rule_hidden;
         self.capturing = self
             .capture
             .active(now, self.visible && self.options.hide_during_capture);
@@ -729,15 +804,27 @@ impl App {
         if was_capturing && !self.capturing {
             self.next_fullscreen = 0;
         }
-        if self.visible
+        if !self.options.auto_hide {
+            self.fullscreen = false;
+        }
+        let have_rules = !self.options.app_hide_rules.is_empty();
+        if !have_rules {
+            self.app_rule_hidden = false;
+        }
+        let check_foreground = self.visible
             && !self.capturing
             && now >= self.next_fullscreen
-            && (self.options.auto_hide || self.fullscreen)
-        {
+            && (self.options.auto_hide || have_rules);
+        if check_foreground {
             self.next_fullscreen = now + 400;
-            self.fullscreen = self.options.auto_hide && foreground_fullscreen();
+            let snapshot = sample(self.options.auto_hide, have_rules);
+            self.fullscreen = self.options.auto_hide && snapshot.fullscreen;
+            self.app_rule_hidden = crate::app_rules::hides_foreground(
+                snapshot.executable.as_deref(),
+                &self.options.app_hide_rules,
+            );
         }
-        let suppressed = self.capturing || self.fullscreen;
+        let suppressed = self.capturing || self.fullscreen || self.app_rule_hidden;
         if suppressed != was_suppressed {
             if suppressed {
                 self.hide_layers();
@@ -746,7 +833,12 @@ impl App {
                 self.finish_resize();
             }
         }
-        let draw = self.visible && !suppressed;
+        let draw = crate::app_rules::resolve_visibility(
+            self.visible,
+            self.fullscreen,
+            self.capturing,
+            self.app_rule_hidden,
+        );
         // Suspend the Settings preview as well when another app takes
         // fullscreen. Saves, activity expiry and foreground checks still run.
         if !draw && (suppressed || !self.panel.as_ref().is_some_and(Dashboard::is_open)) {
@@ -756,7 +848,10 @@ impl App {
                 .map(|a| a.until + 1)
                 .into_iter()
                 .chain(self.save.due)
-                .chain((self.fullscreen && !self.capturing).then_some(self.next_fullscreen))
+                .chain(
+                    ((self.fullscreen || self.app_rule_hidden) && !self.capturing)
+                        .then_some(self.next_fullscreen),
+                )
                 .chain(self.capturing.then_some(now + 100))
                 .min();
             self.set_interval(next.map_or(0, |deadline| {
@@ -774,10 +869,10 @@ impl App {
             fast = self.draw_pet(now, dt.min(0.1), pointer, modifier)?;
         }
         if let Some(d) = &self.panel {
-            fast |= d.preview(&self.book, now, dt);
+            fast |= d.preview(&self.book, now, dt, self.reduced_motion);
         }
         self.set_interval(battery::interval(
-            self.options.battery_saver && self.unplugged,
+            self.options.battery_saver && self.unplugged || self.reduced_motion,
             fast,
             draw,
             self.drag.is_some(),
@@ -802,19 +897,21 @@ impl App {
         let p = &self.options.primary;
         let selected = &mut self.position;
         let side = selected.side;
-        if let Some(cursor) = pointer
-            .filter(|_| self.drag.is_none() && !modifier && p.dodge && now >= self.pause_until)
-        {
-            selected.motion.step(
-                dt,
-                cursor.x as f64,
-                (cursor.y - selected.y) as f64,
-                side as f64 * self.book.half_width,
-                side as f64 * self.book.half_height,
-                p.space as f64 * selected.area.scale,
-                p.grace_ms as f64 / 1000.,
-                p.dodge_speed,
-            );
+        if !self.reduced_motion {
+            if let Some(cursor) = pointer
+                .filter(|_| self.drag.is_none() && !modifier && p.dodge && now >= self.pause_until)
+            {
+                selected.motion.step(
+                    dt,
+                    cursor.x as f64,
+                    (cursor.y - selected.y) as f64,
+                    side as f64 * self.book.half_width,
+                    side as f64 * self.book.half_height,
+                    p.space as f64 * selected.area.scale,
+                    p.grace_ms as f64 / 1000.,
+                    p.dodge_speed,
+                );
+            }
         }
         let direction = if pointer.is_none() || modifier || self.drag.is_some() {
             0
@@ -831,7 +928,11 @@ impl App {
                     a.event.state.clip
                 }),
         };
-        let frame = self.playback.at(&self.book, key, now);
+        let frame = if self.reduced_motion {
+            self.book.at(key, 0)
+        } else {
+            self.playback.at(&self.book, key, now)
+        };
         let (center, draw_side) = if let (Some(drag), Some(cursor)) = (&self.drag, pointer) {
             let at = drag.target(cursor);
             let target = Monitor::at(at);
@@ -844,9 +945,22 @@ impl App {
             x: center.x - draw_side / 2,
             y: center.y - draw_side / 2,
         };
-        self.pet
-            .draw(frame, at, draw_side, draw_side, self.book.pixel_art)?;
-        self.draw_caption(at, now);
+        self.pet.draw(
+            frame,
+            at,
+            draw_side,
+            draw_side,
+            self.book.pixel_art,
+            accessibility::opacity_alpha(self.options.pet_opacity),
+        )?;
+        let sprite_color = (self.options.speech_bubbles
+            && self.options.show_activity
+            && self.contrast.is_none()
+            && self.drag.is_none()
+            && self.current.as_ref().is_some_and(|a| now < a.label_until))
+        .then(|| frame.sprite_color())
+        .flatten();
+        self.draw_caption(at, now, sprite_color);
         Ok(direction != 0 || self.drag.is_some())
     }
 }
@@ -954,6 +1068,54 @@ impl App {
                 self.options.battery_saver = !self.options.battery_saver;
                 self.changed();
             }
+            ToggleReducedMotion => {
+                self.options.reduced_motion =
+                    next_accessibility_mode(&self.options.reduced_motion).into();
+                self.refresh_accessibility();
+                self.changed();
+            }
+            ToggleHighContrast => {
+                self.options.high_contrast =
+                    next_accessibility_mode(&self.options.high_contrast).into();
+                self.refresh_accessibility();
+                self.changed();
+            }
+            SetOpacity(value) => {
+                self.options.pet_opacity = i32::from(crate::accessibility::clamp_opacity(value));
+                self.changed();
+            }
+            AddAppRule => {
+                if self.options.app_hide_rules.len() >= crate::app_rules::MAX_RULES {
+                    self.notify("Sidestep can store up to 64 app rules.", true);
+                    return;
+                }
+                let owner = self.owner();
+                self.dialog(
+                    move || dialogs::executable(owner),
+                    |app, selected| {
+                        let Some(name) = selected else { return };
+                        if crate::app_rules::normalize_executable(&name).is_none() {
+                            app.notify("Choose a Windows executable to add an app rule.", true);
+                            return;
+                        }
+                        if app.options.app_hide_rules.len() < crate::app_rules::MAX_RULES
+                            && !crate::app_rules::hides_foreground(
+                                Some(&name),
+                                &app.options.app_hide_rules,
+                            )
+                        {
+                            app.options.app_hide_rules.push(name);
+                            app.next_fullscreen = 0;
+                            app.changed();
+                        }
+                    },
+                );
+            }
+            RemoveAppRule(rule) => {
+                self.options.app_hide_rules.retain(|saved| saved != &rule);
+                self.next_fullscreen = 0;
+                self.changed();
+            }
             SetHotkey(index, binding) => match self.hotkeys.set(index, &binding) {
                 Ok(()) => {
                     if index == 0 {
@@ -1035,7 +1197,7 @@ impl App {
             Dock(i) => self.dock(i),
             Theme(name) => {
                 self.options.theme = name.into();
-                self.clear_caption();
+                self.apply_accessibility();
                 self.changed();
             }
             Select(id) => self.select(id),
@@ -1243,6 +1405,7 @@ impl App {
             }
             Notice::Display => {
                 self.next_fullscreen = 0;
+                self.refresh_accessibility();
                 if self.drag.is_none() {
                     self.anchor();
                     self.finish_resize();
@@ -1295,6 +1458,14 @@ impl App {
         }
         self.quit();
         Ok(())
+    }
+}
+
+fn next_accessibility_mode(current: &str) -> &'static str {
+    match current.to_ascii_lowercase().as_str() {
+        "system" => "On",
+        "on" => "Off",
+        _ => "System",
     }
 }
 impl Drop for App {

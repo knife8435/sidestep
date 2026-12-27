@@ -41,7 +41,7 @@ Back up the target file. Review the preview and **merge** the event arrays at th
 
 The TTL controls activity lifetime. The desktop text usually fades after 5.5 seconds, or up to 18 seconds for approval. A later update can replace it sooner. The listener accepts unauthenticated requests only on IPv4 loopback. Keep the sender and Sidestep on the same machine. Remote services cannot use their own loopback address to reach your pet.
 
-Hooks request asynchronous execution where available. A synchronous client may briefly wait for Node startup and delivery. The receiver limits stdin to 2 MiB and 350 ms, and caps the HTTP exchange at 100 ms. The destination is always `127.0.0.1` without proxies or redirects. Invalid JSON, unsupported event names and unavailable listeners are silent no-ops with exit code 0. Gemini receives a neutral `{}` on stdout. The other presets output nothing.
+Most Codex hooks run in the background. [Codex `Stop`](HOOKS.md#codex-cli-and-desktop) runs synchronously so `codex exec` waits for the handler before exiting. Synchronous hooks may briefly wait for Node startup and delivery. The receiver limits stdin to 2 MiB and 350 ms, and caps the HTTP exchange at 100 ms. The destination is always `127.0.0.1` without proxies or redirects. Invalid JSON, unsupported event names and unavailable listeners are silent no-ops with exit code 0. Gemini receives a neutral `{}` on stdout. The other presets output nothing.
 
 ## Check the connection
 

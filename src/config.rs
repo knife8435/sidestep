@@ -140,6 +140,13 @@ pub struct Preferences {
     pub auto_hide: bool,
     pub hide_during_capture: bool,
     pub battery_saver: bool,
+    /// Executable names/paths to hide for, matched case-insensitively.
+    pub app_hide_rules: Vec<String>,
+    /// System / On / Off accessibility preference.
+    pub reduced_motion: String,
+    pub pet_opacity: i32,
+    /// System / On / Off accessibility preference.
+    pub high_contrast: String,
     pub toggle_hotkey: String,
     pub summon_hotkey: String,
     sound: bool,
@@ -167,6 +174,10 @@ impl Default for Preferences {
             auto_hide: true,
             hide_during_capture: true,
             battery_saver: true,
+            app_hide_rules: Vec::new(),
+            reduced_motion: "System".into(),
+            pet_opacity: 100,
+            high_contrast: "System".into(),
             toggle_hotkey: String::new(),
             summon_hotkey: String::new(),
             sound: false,
@@ -260,7 +271,43 @@ impl Preferences {
                 obj.remove(key);
             }
         }
+        for key in ["ReducedMotion", "HighContrast"] {
+            if !obj.get(key).is_some_and(Value::is_string) {
+                obj.remove(key);
+            }
+        }
+        if let Some(opacity) = obj.get("PetOpacity").and_then(Value::as_i64) {
+            obj.insert("PetOpacity".into(), Value::from(opacity.clamp(35, 100)));
+        } else {
+            obj.remove("PetOpacity");
+        }
+        if let Some(rules) = obj.get_mut("AppHideRules") {
+            if let Some(values) = rules.as_array_mut() {
+                values.retain(|value| {
+                    value.as_str().is_some_and(|name| {
+                        !name.trim().is_empty()
+                            && name.encode_utf16().count() <= 32_767
+                            && crate::app_rules::normalize_executable(name).is_some()
+                    })
+                });
+                values.truncate(crate::app_rules::MAX_RULES);
+            } else {
+                obj.remove("AppHideRules");
+            }
+        }
         let mut options: Self = serde_json::from_value(raw).ok()?;
+        options.reduced_motion = match options.reduced_motion.to_ascii_lowercase().as_str() {
+            "on" => "On",
+            "off" => "Off",
+            _ => "System",
+        }
+        .into();
+        options.high_contrast = match options.high_contrast.to_ascii_lowercase().as_str() {
+            "on" => "On",
+            "off" => "Off",
+            _ => "System",
+        }
+        .into();
         options.primary.validate();
         options.secondary.validate();
         if let Some(px @ 56..=280) = size {
@@ -435,6 +482,37 @@ mod tests {
         .unwrap();
         assert!(corrupt.hide_during_capture && corrupt.battery_saver);
         assert!(!corrupt.speech_bubbles);
+    }
+
+    #[test]
+    fn accessibility_and_app_rules_default_clamp_and_roundtrip() {
+        let defaults = Preferences::parse(br#"{"Theme":"Dark"}"#).unwrap();
+        assert_eq!(defaults.reduced_motion, "System");
+        assert_eq!(defaults.high_contrast, "System");
+        assert_eq!(defaults.pet_opacity, 100);
+        assert!(defaults.app_hide_rules.is_empty());
+
+        let parsed = Preferences::parse(
+            br#"{"ReducedMotion":"On","HighContrast":"off","PetOpacity":5,"AppHideRules":["C:\\Tools\\Editor.EXE","","*.exe",17,"media"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.reduced_motion, "On");
+        assert_eq!(parsed.high_contrast, "Off");
+        assert_eq!(parsed.pet_opacity, 35);
+        assert_eq!(parsed.app_hide_rules, [r"C:\Tools\Editor.EXE", "media"]);
+        let root = crate::test_directory("accessibility-preferences");
+        parsed.save(&root).unwrap();
+        assert_eq!(Preferences::load(&root), parsed);
+        fs::remove_dir_all(root).unwrap();
+
+        let corrupt = Preferences::parse(
+            br#"{"ReducedMotion":42,"HighContrast":true,"PetOpacity":"opaque","AppHideRules":"editor.exe"}"#,
+        )
+        .unwrap();
+        assert_eq!(corrupt.reduced_motion, "System");
+        assert_eq!(corrupt.high_contrast, "System");
+        assert_eq!(corrupt.pet_opacity, 100);
+        assert!(corrupt.app_hide_rules.is_empty());
     }
     #[test]
     fn windows_edited_profiles() {

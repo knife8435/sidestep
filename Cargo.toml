@@ -1,6 +1,6 @@
 [package]
 name = "sidestep"
-version = "1.0.3"
+version = "1.0.4"
 description = "A Windows desktop pet that dodges your cursor and reacts to optional local events"
 repository = "https://github.com/knife8435/sidestep"
 license = "MIT"
@@ -36,6 +36,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading",
   "Win32_System_Power",
   "Win32_Globalization", "Win32_System_Com_StructuredStorage",
+  "Win32_UI_Accessibility",
   "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging"

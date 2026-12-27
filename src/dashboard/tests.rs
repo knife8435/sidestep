@@ -3,7 +3,7 @@
 
 use super::{
     caption,
-    controls::{Control::*, Number, Page, Ui, SLIDERS},
+    controls::{app_rule_row, Control::*, DesktopSection, Number, Page, Ui, SLIDERS},
     ink::Painter,
     theme::{is_dark, Palette},
     Action, Dashboard, View,
@@ -37,6 +37,7 @@ fn example(theme: &str) -> View {
         pets: vec![PetEntry::pip()],
         selected: "pip".into(),
         visible: true,
+        pet_opacity: 100,
         auto_hide: true,
         hide_capture: true,
         battery_saver: true,
@@ -71,6 +72,10 @@ fn numeric_rules_and_layout() {
         (Size, "", '.', None),
         (Port, "0", '.', Some(1)),
         (Port, "99999999", '.', Some(65535)),
+        (Opacity, "5", '.', Some(35)),
+        (Opacity, "73", '.', Some(73)),
+        (Opacity, "150", '.', Some(100)),
+        (Opacity, "40.5", '.', None),
     ] {
         assert_eq!(n.parse(text, sep), expected, "{n:?}/{text}");
     }
@@ -106,6 +111,56 @@ fn numeric_rules_and_layout() {
     assert_eq!(ui.at((330, 405)), Some(Manage(2)));
     assert_eq!(ui.at((280, 405)), Some(Entry(2)));
     assert!(ui.area(Previous).is_some() && ui.area(Next).is_none());
+}
+
+#[test]
+fn desktop_accessibility_and_app_rule_targets() {
+    let mut ui = Ui::new();
+    ui.view = example("Light");
+    ui.view.dodge = false;
+    ui.page = Page::Desktop;
+    ui.desktop_section = DesktopSection::Accessibility;
+    ui.layout();
+
+    assert_eq!(
+        ui.at((560, 85)),
+        Some(Section(DesktopSection::Accessibility))
+    );
+    assert_eq!(ui.at((650, 202)), Some(ReducedMotion));
+    assert_eq!(ui.at((650, 260)), Some(HighContrast));
+    assert_eq!(ui.at((700, 319)), Some(Badge(Number::Opacity)));
+    assert_eq!(ui.at((550, 340)), Some(Track(Number::Opacity)));
+    assert_eq!(Number::Opacity.value_at(414), 35);
+    assert_eq!(Number::Opacity.value_at(728), 100);
+
+    ui.view.app_hide_rules = vec!["editor.exe".into(), "video.exe".into()];
+    ui.desktop_section = DesktopSection::AppRules;
+    ui.layout();
+    assert_eq!(ui.at((680, 125)), Some(AddAppRule));
+    for index in 0..2 {
+        let row = app_rule_row(index);
+        assert_eq!(ui.at((718, row.1 + row.3 / 2)), Some(RemoveAppRule(index)));
+    }
+    assert!(ui.area(RemoveAppRule(2)).is_none());
+
+    ui.view.app_hide_rules = (0..64).map(|i| format!("test{i}.exe")).collect();
+    ui.layout();
+    assert!(ui.area(AppRulesPrevious).is_none());
+    assert!(ui.area(AppRulesNext).is_some());
+    assert!(ui.area(RemoveAppRule(6)).is_none());
+    ui.app_rule_page = 10;
+    ui.layout();
+    assert!(ui.area(AppRulesPrevious).is_some());
+    assert!(ui.area(AppRulesNext).is_none());
+    assert_eq!(
+        ui.at((718, app_rule_row(3).1 + 18)),
+        Some(RemoveAppRule(63))
+    );
+    ui.view.app_hide_rules.truncate(6);
+    ui.layout();
+    assert_eq!(ui.app_rule_page, 0);
+    assert!(ui.area(AppRulesPrevious).is_none());
+    assert!(ui.area(AppRulesNext).is_none());
 }
 
 // Export only when the caller explicitly requests comparison renders.
@@ -156,8 +211,18 @@ fn bubbles_render_wrapped_text_and_directional_pointers() {
     use crate::activity::{Board, Event};
     for (name, dark, below, detail) in [
         ("Light-bubble", false, false, ""),
-        ("Dark-bubble", true, false, "Review the changes before continuing."),
-        ("Light-bubble-below", false, true, "A longer message with several lines to check how the bubble handles a lot of detail without growing beyond the monitor edge or the available height."),
+        (
+            "Dark-bubble",
+            true,
+            false,
+            "Review the changes before continuing.",
+        ),
+        (
+            "Light-bubble-below",
+            false,
+            true,
+            "A longer message with several lines to check how the bubble handles a lot of detail without growing beyond the monitor edge or the available height.",
+        ),
     ] {
         let mut board = Board::default();
         let mut event = Event::signal("codex", "waiting").unwrap();
@@ -173,9 +238,88 @@ fn bubbles_render_wrapped_text_and_directional_pointers() {
             let alpha = |x| f.pixels[((y * f.width + x) * 4 + 3) as usize];
             assert!(alpha(f.width / 2) > 180);
             assert_eq!(alpha(f.width / 4), 0);
-            assert!(f.pixels.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])));
+            assert!(
+                f.pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+            );
             if scale == 1. || scale == 2. {
-                export_surface(&format!("{name}-{scale}"), f.width, f.height, &f.pixels, 0xe200b);
+                export_surface(
+                    &format!("{name}-{scale}"),
+                    f.width,
+                    f.height,
+                    &f.pixels,
+                    0xe200b,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sprite_matched_bubbles_change_palette_and_high_contrast_falls_back() {
+    use crate::accessibility::ContrastColors;
+    use crate::activity::{Board, Event};
+    let mut board = Board::default();
+    board.push(Event::signal("codex", "working").unwrap(), 0);
+    let active = board.latest(1).unwrap();
+    let render = |sprite, contrast| {
+        super::bubble_with_sprite_color(active, sprite, 1.25, false, contrast, |w, _| {
+            (w / 2, false)
+        })
+        .unwrap()
+    };
+    let fallback = render(None, None);
+    let matched = render(Some(0xffd0_7020), None);
+    let contrast = Some(ContrastColors::fallback(false));
+    let theme_contrast = render(None, contrast);
+    let high_contrast = render(Some(0xffd0_7020), contrast);
+    assert_ne!(fallback.pixels.as_ref(), matched.pixels.as_ref());
+    assert_ne!(fallback.pixels.as_ref(), high_contrast.pixels.as_ref());
+    assert_eq!(
+        theme_contrast.pixels.as_ref(),
+        high_contrast.pixels.as_ref()
+    );
+    for (name, frame) in [
+        ("Sprite-bubble", matched),
+        ("Contrast-bubble", high_contrast),
+    ] {
+        export_surface(name, frame.width, frame.height, &frame.pixels, 0xe200b);
+    }
+}
+
+#[test]
+fn desktop_accessibility_and_app_rules_render_at_four_dpis() {
+    use crate::accessibility::ContrastColors;
+    let mut painter = Painter::new(null_mut()).unwrap();
+    for (name, dark, contrast) in [
+        ("Light", false, None),
+        ("Dark", true, None),
+        ("Contrast", true, Some(ContrastColors::fallback(true))),
+    ] {
+        let mut ui = Ui::new();
+        ui.view = example(if dark { "Dark" } else { "Light" });
+        ui.view.reduced_motion = "System".into();
+        ui.view.high_contrast = if contrast.is_some() { "On" } else { "System" }.into();
+        ui.view.pet_opacity = 73;
+        ui.view.contrast = contrast;
+        ui.view.app_hide_rules = vec!["editor.exe".into(), "video.exe".into()];
+        ui.colors = Palette::with_contrast(dark, contrast);
+        ui.page = Page::Desktop;
+        for (section, label) in [
+            (DesktopSection::Accessibility, "accessibility"),
+            (DesktopSection::AppRules, "app-rules"),
+        ] {
+            ui.desktop_section = section;
+            ui.layout();
+            for percent in [100, 125, 150, 200] {
+                let scale = percent as f32 / 100.;
+                assert!(painter.render(&ui, scale, false));
+                if percent == 100 {
+                    export(&format!("{name}-{label}"), &painter);
+                }
             }
         }
     }
@@ -548,9 +692,9 @@ fn desktop_switches_and_shortcut_controls_on_hidden_window() {
         let tap = |key: u16| unsafe { SendMessageW(d.hwnd(), WM_KEYDOWN, key as usize, 1) };
         assert!(!d.is_open());
         probe.click(490, 32);
-        probe.click(716, 109);
-        probe.click(716, 160);
-        probe.click(716, 211);
+        probe.click(716, 130);
+        probe.click(716, 179);
+        probe.click(716, 228);
         assert_eq!(
             d.take_actions(),
             [
@@ -650,7 +794,7 @@ fn native_editor_mouse_tab_and_drop_messages() {
         }
         assert_eq!(d.take_actions(), vec![Action::Resume]);
         let book = PetEntry::pip().open(120, true).unwrap();
-        d.preview(&book, 0, 0.);
+        d.preview(&book, 0, 0., false);
         for (x, mode) in [(390, "System"), (460, "Light"), (518, "Dark")] {
             probe.click(x, 526);
             assert_eq!(d.take_actions(), vec![Action::Theme(mode)]);
@@ -683,7 +827,7 @@ fn native_editor_mouse_tab_and_drop_messages() {
         probe.click(571, 241);
         assert_eq!(d.take_actions(), vec![Action::SetSpeed(125)]);
         probe.click(192, 178);
-        assert!(d.preview(&book, 16, 0.016));
+        assert!(d.preview(&book, 16, 0.016, false));
         for (x, y, expected) in [
             (713, 104, Action::ToggleDodge),
             (566, 439, Action::Dock(1)),

@@ -126,11 +126,7 @@ pub(super) fn png(data: &[u8]) -> Result<Image> {
 
 pub(super) fn background(data: &[u8]) -> Result<Frame> {
     let img = png(data)?;
-    Ok(Frame {
-        width: img.size.w as i32,
-        height: img.size.h as i32,
-        pixels: img.bgra.into(),
-    })
+    Ok(Frame::new(img.size.w as i32, img.size.h as i32, img.bgra))
 }
 
 /// The caller verifies the container and limits the dimensions before letting
@@ -274,9 +270,5 @@ pub(super) fn render(image: &Image, src: Rect, side: i32, crisp: bool) -> Result
             null_mut(),
         ))?;
     }
-    Ok(Frame {
-        width: side,
-        height: side,
-        pixels: pixels.into(),
-    })
+    Ok(Frame::new(side, side, pixels))
 }

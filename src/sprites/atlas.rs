@@ -473,11 +473,9 @@ impl Output {
                     pixels.extend_from_slice(pixel);
                 }
             }
-            mirrored.frames.push(Frame {
-                width: frame.width,
-                height: frame.height,
-                pixels: pixels.into(),
-            });
+            mirrored
+                .frames
+                .push(Frame::new(frame.width, frame.height, pixels));
         }
         self.book.clips.insert(existing, original);
         self.book.clips.insert(missing, mirrored);

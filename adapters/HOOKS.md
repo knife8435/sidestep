@@ -12,6 +12,8 @@ In the CLI open `/hooks`. In the app open **Settings → Hooks**. Review new or 
 
 Each `hooks.<event>[]` group contains a `hooks` array of command handlers. If an older client rejects model-attempt events, omit both `PreModelRequest` and `PostModelRequest` before merging. The shell command runs from the session directory. `async` requests background execution and `timeout` uses seconds. Independent invocations can finish out of order.
 
+Keep `Stop` synchronous. A one-shot `codex exec` run can exit before a background handler sends `done`. If you use an older preset, remove `"async": true` from Sidestep’s `Stop` handler only and review the changed command in Codex.
+
 Input includes `hook_event_name`, `session_id`, `cwd`, `transcript_path`, `model` and a turn identifier for turn events. A model attempt can be retried within a turn.
 
 | Event | Relevant input | Sidestep |

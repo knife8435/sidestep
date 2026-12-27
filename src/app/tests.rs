@@ -93,6 +93,85 @@ fn fullscreen_suspends_both_layers_and_preserves_manual_hide() {
 }
 
 #[test]
+fn application_rule_hides_both_layers_and_clears_when_foreground_is_unavailable() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.options.auto_hide = false;
+    app.options.app_hide_rules = vec!["Editor".into()];
+    app.signal("codex", "working");
+    app.tick().unwrap();
+    let editor = |check_fullscreen, check_executable| {
+        assert_eq!((check_fullscreen, check_executable), (false, true));
+        fullscreen::Snapshot {
+            fullscreen: false,
+            executable: Some("EDITOR.EXE".into()),
+        }
+    };
+    app.next_fullscreen = 0;
+    app.tick_with_snapshot(editor).unwrap();
+    assert!(app.visible && app.app_rule_hidden);
+    assert!(!visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
+    app.grab(app.position.point());
+    assert!(app.drag.is_none());
+
+    app.next_fullscreen = 0;
+    app.tick_with_snapshot(|_, _| fullscreen::Snapshot::default())
+        .unwrap();
+    assert!(!app.app_rule_hidden);
+    assert!(visible(&app.pet) && visible(app.label.as_ref().unwrap()));
+
+    app.next_fullscreen = 0;
+    app.tick_with_snapshot(editor).unwrap();
+    app.action(Action::Toggle);
+    app.action(Action::RemoveAppRule("Editor".into()));
+    app.tick_with_snapshot(|_, _| panic!("Manual hide should skip the foreground probe"))
+        .unwrap();
+    assert!(!app.visible && !visible(&app.pet));
+    app.action(Action::Toggle);
+    app.tick_with_snapshot(|_, _| panic!("No foreground probe is needed without rules"))
+        .unwrap();
+    assert!(visible(&app.pet));
+}
+
+#[test]
+fn accessibility_uses_mock_windows_preferences_and_explicit_overrides() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.position.motion.x += 12.;
+    app.position.motion.direction = 1;
+    app.system_accessibility = SystemPreferences {
+        reduced_motion: true,
+        high_contrast: true,
+    };
+    app.apply_accessibility();
+    assert!(app.reduced_motion);
+    assert_eq!(app.position.motion.state, crate::motion::State::Home);
+    assert_eq!(app.position.motion.direction, 0);
+    assert!(app.contrast.is_some());
+    let home = app.position.point();
+    assert!(!app.draw_pet(500, 0.016, Some(home), false).unwrap());
+    assert_eq!(app.position.point().x, home.x);
+    app.grab(home);
+    assert!(app.draw_pet(520, 0.016, Some(home), true).unwrap());
+    app.release(None);
+
+    app.options.reduced_motion = "Off".into();
+    app.options.high_contrast = "Off".into();
+    app.apply_accessibility();
+    assert!(!app.reduced_motion && app.contrast.is_none());
+    app.action(Action::SetOpacity(-500));
+    assert_eq!(app.options.pet_opacity, 35);
+    app.action(Action::SetOpacity(62));
+    app.quit();
+    drop(app);
+    let mut reloaded = fixture.app();
+    assert_eq!(reloaded.options.pet_opacity, 62);
+    assert!(!reloaded.reduced_motion && reloaded.contrast.is_none());
+    reloaded.quit();
+}
+
+#[test]
 fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();

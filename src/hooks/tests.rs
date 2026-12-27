@@ -93,7 +93,7 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
         }
         assert_eq!(hook["type"], "command");
         assert_eq!(hook["timeout"], 3);
-        if direct {
+        if direct || (agent == "codex" && name == "Stop") {
             assert!(hook.get("async").is_none());
         } else {
             assert_eq!(hook["async"], true);
@@ -103,16 +103,63 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
             assert_eq!(hook["command"], exe);
             assert_eq!(hook["args"], json!(["--signal", "claude", state]));
         } else {
-            let path = if agent == "codex" {
-                exe.replace('\\', "/")
+            let program = if agent == "codex" {
+                format!(
+                    "{}\"{}\"",
+                    &exe.replace('\\', "/")[..3],
+                    exe[3..].replace('\\', "/")
+                )
             } else {
-                exe.to_string()
+                format!("\"{exe}\"")
             };
             assert_eq!(
                 hook["command"],
-                format!("\"{path}\" --signal {agent} {state}")
+                format!("{program} --signal {agent} {state}")
             );
             assert!(hook.get("args").is_none());
+        }
+    }
+}
+
+#[test]
+fn codex_command_runs_in_windows_shells() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    let f = Fixture::new();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    fs::create_dir_all(f.exe.parent().unwrap()).unwrap();
+    // where.exe echoes each argument that names a file in our temporary
+    // directory. It cannot signal the user's running Sidestep instance.
+    fs::copy(system.join("where.exe"), &f.exe).unwrap();
+    let args = ["--signal", "codex", "working"];
+    for arg in args {
+        fs::write(f.root.join(arg), []).unwrap();
+    }
+    change("codex", &f.path, &f.exe, true).unwrap();
+    let config: Value = serde_json::from_str(&f.contents()).unwrap();
+    let line = config["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    let mut cmd = Command::new(system.join("cmd.exe"));
+    cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+    let mut ps = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    ps.args(["-NoProfile", "-NonInteractive", "-Command", line]);
+    for shell in [&mut cmd, &mut ps] {
+        let output = shell
+            .current_dir(&f.root)
+            .env("PATH", &f.root)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{shell:?}: {output:?}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        for arg in args {
+            assert!(
+                stdout.lines().any(|s| s.ends_with(arg)),
+                "{shell:?}: {output:?}"
+            );
         }
     }
 }
@@ -270,6 +317,81 @@ fn legacy_and_custom_hooks() {
 }
 
 #[test]
+fn codex_old_quoted_commands_can_be_removed_or_upgraded_explicitly() {
+    let f = Fixture::new();
+    let path = f.exe.to_str().unwrap().replace('\\', "/");
+    let mut old = json!({"hooks": {}});
+    for &(event, state) in events("codex") {
+        let state = if state == "interrupted" {
+            "idle"
+        } else {
+            state
+        };
+        old["hooks"][event] = json!([{"hooks": [{
+            "type":"command", "command":format!("\"{path}\" --signal codex {state}"),
+            "timeout":3, "async":true
+        }]}]);
+    }
+    let original = old.to_string();
+    f.write(&original);
+    assert!(connected("codex", &f.path, &f.exe));
+    assert_eq!(f.contents(), original);
+    assert!(f.backups().is_empty());
+    change("codex", &f.path, &f.exe, false).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&f.contents()).unwrap(),
+        json!({})
+    );
+    assert_eq!(f.backups(), vec![original.as_bytes()]);
+
+    // A partial connection may contain old and current handlers for one
+    // event, unrelated commands in the same group, or a custom matcher.
+    let current: Value = serde_json::from_str(&entry("codex", &path, "working")).unwrap();
+    let custom = json!({"type":"command", "command":"echo other", "timeout":9});
+    let mut matcher = old["hooks"]["Stop"][0].clone();
+    matcher["matcher"] = json!(".*");
+    // Even a shell-compatible command needs upgrading if Stop is async.
+    let mut async_stop: Value = serde_json::from_str(&entry("codex", &path, "done")).unwrap();
+    async_stop["hooks"][0]["async"] = json!(true);
+    old["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(async_stop);
+    old["hooks"]["UserPromptSubmit"]
+        .as_array_mut()
+        .unwrap()
+        .push(current.clone());
+    old["hooks"]["Stop"][0]["hooks"]
+        .as_array_mut()
+        .unwrap()
+        .push(custom.clone());
+    old["hooks"]["Stop"]
+        .as_array_mut()
+        .unwrap()
+        .push(matcher.clone());
+    old["hooks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("PermissionRequest");
+    let partial = old.to_string();
+    f.write(&partial);
+    assert!(!connected("codex", &f.path, &f.exe));
+    assert_eq!(f.contents(), partial);
+    change("codex", &f.path, &f.exe, true).unwrap();
+    assert!(f.backups().contains(&partial.into_bytes()));
+    let installed = f.contents();
+    let mut config: Value = serde_json::from_str(&installed).unwrap();
+    assert_eq!(config["hooks"]["UserPromptSubmit"], json!([current]));
+    let stop = config["hooks"]["Stop"].as_array_mut().unwrap();
+    assert_eq!(stop.remove(0), json!({"hooks": [custom]}));
+    assert_eq!(stop.remove(0), matcher);
+    mappings(&config.to_string(), "codex", &f.exe);
+    change("codex", &f.path, &f.exe, true).unwrap();
+    assert_eq!(f.contents(), installed);
+    assert_eq!(f.backups().len(), 2);
+}
+
+#[test]
 fn other_commands_other_installs_and_external_changes_survive() {
     let f = Fixture::new();
     f.write(r#"{"unrelated":true}"#);
@@ -364,6 +486,10 @@ fn blank_unsupported_or_locked_files() {
 #[test]
 fn quoted_paths_and_parallel_calls() {
     let f = Fixture::new();
+    for quote in ['\u{201c}', '\u{201d}', '\u{201e}'] {
+        let candidate = f.root.join(format!("pet{quote}name")).join("Sidestep.exe");
+        assert!(change("codex", &f.path, &candidate, true).is_err());
+    }
     for component in ["%HOME%", "$HOME", "my!name", "my\x60name"] {
         let candidate = f.root.join(component).join(f.exe.file_name().unwrap());
         for agent in ["codex", "antigravity"] {

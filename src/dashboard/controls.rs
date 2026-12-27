@@ -25,6 +25,14 @@ pub enum Page {
     Desktop,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DesktopSection {
+    #[default]
+    Behavior,
+    Accessibility,
+    AppRules,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect(pub i32, pub i32, pub i32, pub i32);
 
@@ -52,6 +60,7 @@ pub enum Number {
     Delay,
     Size,
     Port,
+    Opacity,
 }
 pub const SLIDERS: [Number; 4] = [Number::Space, Number::Speed, Number::Delay, Number::Size];
 
@@ -73,6 +82,7 @@ impl Number {
             Self::Delay => view.delay,
             Self::Size => view.size,
             Self::Port => view.port.into(),
+            Self::Opacity => view.pet_opacity,
         }
     }
 
@@ -83,6 +93,7 @@ impl Number {
             Self::Delay => Action::SetDelay(n),
             Self::Size => Action::SetSize(n),
             Self::Port => Action::SetPort(n as u16),
+            Self::Opacity => Action::SetOpacity(n),
         }
     }
 
@@ -94,6 +105,7 @@ impl Number {
             Self::Delay => (259, "Return delay", 250, 6000, 250, " s"),
             Self::Size => (329, "Pet size", 56, 280, 1, " px"),
             Self::Port => (324, "Local API port", 1, 65535, 1, ""),
+            Self::Opacity => (307, "Pet opacity", 35, 100, 1, "%"),
         }
     }
 
@@ -110,7 +122,7 @@ impl Number {
     }
 
     pub fn enabled(self, v: &View) -> bool {
-        self == Self::Size || self == Self::Port || v.dodge
+        self == Self::Size || self == Self::Port || self == Self::Opacity || v.dodge
     }
 
     pub fn progress(self, view: &View) -> f32 {
@@ -204,6 +216,7 @@ impl Number {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Control {
     Tab(Page),
+    Section(DesktopSection),
     Visible,
     Minimize,
     Close,
@@ -223,6 +236,12 @@ pub enum Control {
     Fullscreen,
     HideCapture,
     BatterySaver,
+    ReducedMotion,
+    HighContrast,
+    AddAppRule,
+    RemoveAppRule(usize),
+    AppRulesPrevious,
+    AppRulesNext,
     Shortcut(usize),
     Clear(usize),
     Modifier(u32),
@@ -245,6 +264,12 @@ pub enum Control {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Hit(pub Control, pub Rect);
 
+pub const APP_RULES_PER_PAGE: usize = 6;
+
+pub fn app_rule_row(index_on_page: usize) -> Rect {
+    Rect(406, 183 + index_on_page as i32 * 45, 330, 38)
+}
+
 /// Panel-local state independent of Win32. All hit boxes use the same logical
 /// coordinates as the artwork. Overlapping targets resolve front to back.
 pub struct Ui {
@@ -252,10 +277,12 @@ pub struct Ui {
     pub colors: Palette,
     pub separator: char,
     pub page: Page,
+    pub desktop_section: DesktopSection,
     pub recording: Option<usize>,
     pub modifiers: u32,
     pub invalid_shortcut: bool,
     pub scroll: usize,
+    pub app_rule_page: usize,
     pub notice: String,
     pub warning: bool,
     pub hover: Option<Control>,
@@ -266,6 +293,8 @@ pub struct Ui {
     pub thumbs: HashMap<String, Option<Frame>>,
     pub current: Option<Frame>,
     pub preview_bubble: Option<Frame>,
+    /// Main visible-pixel color of the current preview frame.
+    pub sprite_color: Option<u32>,
     pub idle: Option<Frame>,
     pub pixel_art: bool,
     pub center: i32,
@@ -279,10 +308,12 @@ impl Ui {
             colors: Palette::new(false),
             separator: decimal_separator(),
             page: Page::Pet,
+            desktop_section: DesktopSection::Behavior,
             recording: None,
             modifiers: 0,
             invalid_shortcut: false,
             scroll: 0,
+            app_rule_page: 0,
             notice: String::new(),
             warning: false,
             hover: None,
@@ -293,6 +324,7 @@ impl Ui {
             thumbs: HashMap::new(),
             current: None,
             preview_bubble: None,
+            sprite_color: None,
             idle: None,
             pixel_art: false,
             center: 192,
@@ -324,7 +356,14 @@ impl Ui {
             .and_then(|active| {
                 let mut summary = active.clone();
                 summary.event.detail.clear();
-                super::bubble(&summary, 2., self.colors.dark, |w, _| (w / 2, false))
+                super::bubble_with_sprite_color(
+                    &summary,
+                    self.sprite_color,
+                    2.,
+                    self.colors.dark,
+                    self.view.contrast,
+                    |w, _| (w / 2, false),
+                )
             });
     }
 
@@ -332,6 +371,9 @@ impl Ui {
         use Control::*;
         let count = self.view.pets.len();
         self.scroll = self.scroll.min(count.saturating_sub(2));
+        let rule_count = self.view.app_hide_rules.len();
+        let last_rule_page = rule_count.saturating_sub(1) / APP_RULES_PER_PAGE;
+        self.app_rule_page = self.app_rule_page.min(last_rule_page);
         let hits = &mut self.hits;
         hits.clear();
         let mut hit = |control, bounds| hits.push(Hit(control, bounds));
@@ -362,25 +404,56 @@ impl Ui {
         hit(Petdex, Rect(23, 442, 122, 35));
         hit(Refresh, Rect(251, 444, 109, 33));
         if self.page == Page::Desktop {
-            for (i, control) in [Fullscreen, HideCapture, BatterySaver]
-                .into_iter()
-                .enumerate()
-            {
-                hit(control, Rect(689, 91 + 51 * i as i32, 52, 36));
+            for (section, x, width) in [
+                (DesktopSection::Behavior, 406, 104),
+                (DesktopSection::Accessibility, 512, 112),
+                (DesktopSection::AppRules, 626, 110),
+            ] {
+                hit(Section(section), Rect(x, 68, width, 32));
             }
-            for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
-                let y = 279 + 48 * i as i32;
-                let bound = !shortcut.is_empty();
-                hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
-                if bound {
-                    hit(Clear(i), Rect(705, y, 32, 36));
+            match self.desktop_section {
+                DesktopSection::Behavior => {
+                    for (i, control) in [Fullscreen, HideCapture, BatterySaver]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        hit(control, Rect(689, 112 + 49 * i as i32, 52, 36));
+                    }
+                    for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
+                        let y = 297 + 46 * i as i32;
+                        let bound = !shortcut.is_empty();
+                        hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
+                        if bound {
+                            hit(Clear(i), Rect(705, y, 32, 36));
+                        }
+                    }
+                    if self.recording.is_some() {
+                        for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
+                            hit(Modifier(*mask), Rect(406 + 78 * i as i32, 403, 70, 32));
+                        }
+                        hit(CancelRecording, Rect(658, 403, 78, 32));
+                    }
                 }
-            }
-            if self.recording.is_some() {
-                for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
-                    hit(Modifier(*mask), Rect(406 + 78 * i as i32, 402, 70, 32));
+                DesktopSection::Accessibility => {
+                    hit(ReducedMotion, Rect(558, 185, 178, 34));
+                    hit(HighContrast, Rect(558, 243, 178, 34));
+                    hit(Badge(Number::Opacity), Number::Opacity.badge());
+                    hit(Track(Number::Opacity), Number::Opacity.track());
                 }
-                hit(CancelRecording, Rect(658, 402, 78, 32));
+                DesktopSection::AppRules => {
+                    hit(AddAppRule, Rect(628, 108, 108, 34));
+                    let start = self.app_rule_page * APP_RULES_PER_PAGE;
+                    for i in start..(start + APP_RULES_PER_PAGE).min(rule_count) {
+                        let Rect(_, y, _, _) = app_rule_row(i - start);
+                        hit(RemoveAppRule(i), Rect(700, y + 2, 36, 34));
+                    }
+                    if self.app_rule_page > 0 {
+                        hit(AppRulesPrevious, Rect(637, 453, 40, 24));
+                    }
+                    if self.app_rule_page < last_rule_page {
+                        hit(AppRulesNext, Rect(696, 453, 40, 24));
+                    }
+                }
             }
         } else if self.page == Page::Agents {
             hit(ActivityOff, Rect(508, 89, 59, 32));
@@ -485,6 +558,15 @@ impl Ui {
             Some(Fullscreen) => "Your pet returns after fullscreen unless you hid it yourself.",
             Some(HideCapture) => "Keep the pet out of supported screenshots and recordings",
             Some(BatterySaver) => "Check the pointer less often and draw fewer frames on battery",
+            Some(Section(DesktopSection::Behavior)) => "Fullscreen, screenshot, battery, and shortcut settings",
+            Some(Section(DesktopSection::Accessibility)) => "Reduced motion, opacity, and high contrast",
+            Some(Section(DesktopSection::AppRules)) => "Hide your pet when selected apps are in front",
+            Some(ReducedMotion) => "Cycle System, On, and Off reduced-motion behavior",
+            Some(HighContrast) => "Cycle System, On, and Off high-contrast colors",
+            Some(AddAppRule) => "Choose an executable name to add to hide rules",
+            Some(RemoveAppRule(_)) => "Remove this foreground app rule",
+            Some(AppRulesPrevious) => "Show the previous app rules",
+            Some(AppRulesNext) => "Show the next app rules",
             Some(ActivityOff) => "Keep agent reactions without showing text above the pet",
             Some(Labels) => "Show a compact activity label above the pet",
             Some(Bubbles) => "Show agent updates in a speech bubble",

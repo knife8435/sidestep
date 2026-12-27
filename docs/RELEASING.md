@@ -7,9 +7,9 @@ Publish **two EXEs** from the same build. After the user confirms **Update and r
 
 ## Build and check the downloads
 
-Keep published tags and EXEs unchanged. This release uses Cargo version `1.0.3` and tag `v1.0.3`. For the next release, bump `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, then update the MCP version, example feed and [changelog](../CHANGELOG.md).
+Keep published tags and EXEs unchanged. This release uses Cargo version `1.0.4` and tag `v1.0.4`. For the next release, bump `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, then update the MCP version, example feed and [changelog](../CHANGELOG.md).
 
-For a future hotfix such as `v1.0.3.1`, use Cargo version `1.0.3+1`. The build maps a positive numeric revision to the fourth field in the EXE, updater and Setup download URL. Use the dotted version for the GitHub tag and MCP. Sidestep compares all four numbers, treating a missing revision as zero. MSI compares only the first three fields, so the package uses a new ProductCode and an inclusive upgrade range. Test same-patch upgrades in a disposable VM. Older installers from the same patch can also match this range.
+For a future hotfix such as `v1.0.4.1`, use Cargo version `1.0.4+1`. The build maps a positive numeric revision to the fourth field in the EXE, updater and Setup download URL. Use the dotted version for the GitHub tag and MCP. Sidestep compares all four numbers, treating a missing revision as zero. MSI compares only the first three fields, so the package uses a new ProductCode and an inclusive upgrade range. Test same-patch upgrades in a disposable VM. Older installers from the same patch can also match this range.
 
 Follow the [build guide](BUILDING.md) and run these commands in PowerShell 7 on Windows x64.
 
@@ -36,7 +36,7 @@ if ($check.ExitCode -ne 0) { throw 'Setup rejected the local portable EXE' }
 ## Publish a stable release
 
 1. Commit the tested source to [knife8435/sidestep](https://github.com/knife8435/sidestep). Keep `target/`, `dist/` and your local pet data out of the commit.
-2. [Draft a release](https://github.com/knife8435/sidestep/releases/new) at that commit with tag `v1.0.3` for **Sidestep 1.0.3**. Use the changelog for notes.
+2. [Draft a release](https://github.com/knife8435/sidestep/releases/new) at that commit with tag `v1.0.4` for **Sidestep 1.0.4**. Use the changelog for notes.
 3. Attach only these two files from `dist\`. The updater accepts up to 64 MiB per EXE. Setup embeds the MSI database. GitHub generates its own source archives.
 
    - `Sidestep-Portable-win-x64.exe`
@@ -78,6 +78,6 @@ For a custom feed, follow the [example manifest](../updates/manifest.example.jso
 
 Use a fresh VM snapshot for each mode with the default GitHub feed. **Upgrading from 1.0.0 is manual.** Quit Sidestep and replace the portable EXE under the same name or run the new Setup for an installed copy.
 
-To test an upgrade from 1.0.2 to 1.0.3, choose **Update and restart**, decline once, then confirm the offer. Check for one running copy with the original pets, settings and shortcuts. For Portable, check the backup and `data\` folder. For Setup, check `Sidestep.exe` and `Sidestep.installed` in the installation folder and the profile in `%LOCALAPPDATA%\Sidestep-Rust`.
+To test an upgrade from 1.0.3 to 1.0.4, choose **Update and restart**, decline once, then confirm the offer. Check for one running copy with the original pets, settings and shortcuts. For Portable, check the backup and `data\` folder. For Setup, check `Sidestep.exe` and `Sidestep.installed` in the installation folder and the profile in `%LOCALAPPDATA%\Sidestep-Rust`.
 
 Test **Run at startup** across sign-out and sign-in. Expect a pet and tray icon with settings closed. Turning it off should remove the shortcut from `shell:startup`. For an installed copy, confirm upgrade preserves the choice and uninstall removes only its own shortcut.

@@ -1,5 +1,7 @@
 use super::{
-    controls::{Control, Control::*, Number, Page, Ui, H, SAMPLES, SCENE, THEMES, W},
+    controls::{
+        Control, Control::*, DesktopSection, Number, Page, Ui, H, SAMPLES, SCENE, THEMES, W,
+    },
     drop_target,
     ink::{dimensions, Painter},
     native::{Editor, Tooltip, BLUR, EDIT_KEY},
@@ -285,12 +287,13 @@ impl Panel {
     }
 
     fn theme(&self) {
-        let colors = Palette::new(is_dark(&self.ui.borrow().view.theme));
-        {
+        let colors = {
             let mut ui = self.ui.borrow_mut();
+            let colors = Palette::with_contrast(is_dark(&ui.view.theme), ui.view.contrast);
             ui.colors = colors;
             ui.sync_bubble();
-        }
+            colors
+        };
         if let Some(tip) = &self.tooltip {
             tip.style(colors);
         }
@@ -306,7 +309,7 @@ impl Panel {
         let restyle;
         {
             let mut ui = self.ui.borrow_mut();
-            restyle = view.theme != ui.view.theme;
+            restyle = view.theme != ui.view.theme || view.contrast != ui.view.contrast;
             let selected = view.selected != ui.view.selected;
             let list = ui
                 .view
@@ -314,17 +317,19 @@ impl Panel {
                 .iter()
                 .map(|p| &p.id)
                 .ne(view.pets.iter().map(|p| &p.id));
-            let refresh = ui.view.labels != view.labels
+            let refresh = selected
+                || ui.view.labels != view.labels
                 || ui.view.speech_bubbles != view.speech_bubbles
                 || ui.view.activity.as_ref().map(|a| a.order)
                     != view.activity.as_ref().map(|a| a.order);
             ui.view = view;
-            if refresh && !restyle {
-                ui.sync_bubble();
-            }
             if selected {
                 ui.idle = None;
                 ui.current = None;
+                ui.sprite_color = None;
+            }
+            if refresh && !restyle {
+                ui.sync_bubble();
             }
             if list {
                 ui.thumbs.clear();
@@ -351,6 +356,23 @@ impl Panel {
             ui.layout();
         }
         self.request_thumb();
+        self.invalidate();
+    }
+
+    fn page_app_rules(&self, amount: i32) {
+        let mut ui = self.ui.borrow_mut();
+        ui.app_rule_page = ui.app_rule_page.saturating_add_signed(amount as isize);
+        ui.layout();
+        if let Some(focus @ (AppRulesPrevious | AppRulesNext)) = ui.focus {
+            if ui.area(focus).is_none() {
+                ui.focus = Some(if focus == AppRulesPrevious {
+                    AppRulesNext
+                } else {
+                    AppRulesPrevious
+                });
+            }
+        }
+        drop(ui);
         self.invalidate();
     }
 
@@ -407,7 +429,7 @@ impl Panel {
         self.request_thumb();
     }
 
-    pub fn preview(&self, book: &Book, now: u64, dt: f64) -> bool {
+    pub fn preview(&self, book: &Book, now: u64, dt: f64, reduced_motion: bool) -> bool {
         if unsafe { IsIconic(self.hwnd) } != 0 {
             return false;
         }
@@ -418,7 +440,7 @@ impl Panel {
         let mouse = self.map(at);
         let mut ui = self.ui.borrow_mut();
         let mut demo = self.preview.borrow_mut();
-        if ui.view.dodge {
+        if ui.view.dodge && !reduced_motion {
             let (x, y) = if demo.until.is_some_and(|end| Instant::now() < end) {
                 (185., 0.)
             } else if inside && SCENE.contains(mouse) {
@@ -448,7 +470,11 @@ impl Panel {
                 .as_ref()
                 .map_or("idle", |a| a.event.state.clip),
         };
-        let frame = demo.playback.at(book, key, now);
+        let frame = if reduced_motion {
+            book.at(key, 0)
+        } else {
+            demo.playback.at(book, key, now)
+        };
         let center = demo.motion.x.round_ties_even() as i32;
         let new_book = ui
             .idle
@@ -463,8 +489,15 @@ impl Panel {
             ui.pixel_art = book.pixel_art;
             self.invalidate();
         }
-        if changed || center != ui.center {
+        if changed {
             ui.current = Some(frame.clone());
+            let color = frame.sprite_color();
+            if color != ui.sprite_color {
+                ui.sprite_color = color;
+                ui.sync_bubble();
+            }
+        }
+        if changed || center != ui.center {
             ui.center = center;
             self.invalidate_scene();
         }
@@ -589,6 +622,7 @@ impl Panel {
                 Number::Delay => ui.view.delay = value,
                 Number::Size => ui.view.size = value,
                 Number::Port => {} // Host must bind successfully before showing the new port.
+                Number::Opacity => ui.view.pet_opacity = value.clamp(35, 100),
             }
             changed
         };
@@ -675,6 +709,15 @@ impl Panel {
                     self.emit(Action::ReadLinks);
                 }
             }
+            Section(section) => {
+                let mut ui = self.ui.borrow_mut();
+                ui.desktop_section = section;
+                ui.recording = None;
+                ui.layout();
+                drop(ui);
+                self.notify("", false);
+                self.invalidate();
+            }
             Minimize => unsafe {
                 ShowWindow(self.hwnd, SW_MINIMIZE);
             },
@@ -718,6 +761,16 @@ impl Panel {
             Fullscreen => self.emit(Action::ToggleFullscreen),
             HideCapture => self.emit(Action::ToggleCapture),
             BatterySaver => self.emit(Action::ToggleBatterySaver),
+            ReducedMotion => self.emit(Action::ToggleReducedMotion),
+            HighContrast => self.emit(Action::ToggleHighContrast),
+            AddAppRule => self.emit(Action::AddAppRule),
+            AppRulesPrevious => self.page_app_rules(-1),
+            AppRulesNext => self.page_app_rules(1),
+            RemoveAppRule(i) => {
+                if let Some(rule) = self.ui.borrow().view.app_hide_rules.get(i).cloned() {
+                    self.emit(Action::RemoveAppRule(rule));
+                }
+            }
             Shortcut(i) => {
                 self.notify("", false);
                 let mut ui = self.ui.borrow_mut();
@@ -799,8 +852,17 @@ impl Panel {
         }
         let p = self.map(physical);
         let direction = ((w >> 16) as i16).signum() as i32;
+        let over_app_rules = {
+            let ui = self.ui.borrow();
+            ui.page == Page::Desktop
+                && ui.desktop_section == DesktopSection::AppRules
+                && (406..737).contains(&p.0)
+                && (183..477).contains(&p.1)
+        };
         if p.0 < 365 && (272..490).contains(&p.1) {
             self.scroll(-direction);
+        } else if over_app_rules {
+            self.page_app_rules(-direction);
         } else {
             let target = self.ui.borrow().at(p);
             if let Some(Track(n)) = target {
@@ -946,7 +1008,7 @@ impl Panel {
                 EndPaint(self.hwnd, &ps);
             }
             WM_PRINTCLIENT if w != 0 => self.paint(w as HDC, None),
-            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
                 self.theme();
                 if let Some(target) = self.pointer_target() {
                     self.set_cursor(target);

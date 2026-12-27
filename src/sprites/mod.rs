@@ -15,7 +15,7 @@ use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use windows_sys::{core::GUID, Win32::System::Com::CoCreateGuid};
 
 type Result<T> = std::result::Result<T, String>;
@@ -56,6 +56,24 @@ pub struct Frame {
     pub width: i32,
     pub height: i32,
     pub pixels: Arc<[u8]>,
+    sprite_color: OnceLock<Option<u32>>,
+}
+
+impl Frame {
+    pub fn new(width: i32, height: i32, pixels: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            pixels: pixels.into(),
+            sprite_color: OnceLock::new(),
+        }
+    }
+
+    pub fn sprite_color(&self) -> Option<u32> {
+        *self
+            .sprite_color
+            .get_or_init(|| crate::sprite_color::sample_bgra(self.width, self.height, &self.pixels))
+    }
 }
 
 /// Share the process-lifetime GDI+ token with the settings and caption surfaces.
