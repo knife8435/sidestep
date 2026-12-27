@@ -1,83 +1,69 @@
 <p align="center">
-  <img src="assets/branding/logo.png" width="104" height="104" alt="Pip, a red panda in a mint scarf">
+  <img src="assets/branding/logo.png" width="104" height="104" alt="Pip, a red panda wearing a mint scarf">
 </p>
 
 <h1 align="center">Sidestep</h1>
 
-<p align="center">A calm desktop companion with a sense of personal space.</p>
+<p align="center">A desktop pet that gives your cursor some room.</p>
 
 <p align="center">
-  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe"><strong>Online Setup</strong></a> ·
-  <a href="https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe"><strong>Portable EXE</strong></a> ·
+  <strong><a href="https://github.com/knife8435/sidestep/releases/tag/v1.1.0">v1.1.0 · The Overhaul</a></strong> · Windows x64
+</p>
+
+<p align="center">
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-Setup-win-x64.exe">Online Setup</a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-Portable-win-x64.exe">Portable EXE</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
-  <a href="docs/PETS.md">Make a pet</a> ·
-  <a href="docs/BUILDING.md">Build from source</a>
+  <a href="docs/PETS.md">Make a pet</a>
 </p>
 
-Meet Pip. Move your pointer near this little red panda and Pip scoots aside. Once the coast is clear, Pip heads home. Clicks pass through to your desktop, even when the pet is sitting over another window.
+Meet Pip. Move your pointer close and Pip scoots aside. Once the pointer moves away, Pip returns home. The overlay lets clicks pass through to the windows underneath. Pip runs offline with no account, API key, or coding tool required. You can also connect an agent to see its activity on your desktop.
 
-Sidestep runs offline. Connect a coding tool if you want Pip to react when work starts, permissions are checked or a task finishes.
+## A look at v1.1.0
 
-> **New in v1.1.0 · The Overhaul** · A compact sidebar, live pet preview, logo-colored System theme, sharper speech bubbles, richer Codex activity labels and three bubble duration modes.
+The redesigned Windows Settings window puts **Pet**, **Behavior**, **Rules**, **Harnesses**, **Accessibility**, and **System** in a sidebar. The live preview shows how your pet looks with the current opacity, motion, and bubble colors.
 
-<p align="center">
-  <img src="docs/images/pet.png" width="49%" alt="Sidestep v1.1.0 Pet settings with the live Pip preview">
-  <img src="docs/images/agents.png" width="49%" alt="Sidestep v1.1.0 Harnesses settings with activity and bubble preview">
-</p>
+| Pet and live preview | Harnesses and activity |
+| :---: | :---: |
+| [![Pet settings with Pip in the light System palette](docs/images/pet.png)](docs/images/pet.png) | [![Harnesses in the dark palette with a preview of an approval bubble](docs/images/agents.png)](docs/images/agents.png) |
+| Pick a pet, import a pack, or set Pip's home. | Connect a tool or try a reaction with every connection off. |
 
-## The redesigned v1.1.0 UI
+| Behavior and shortcuts | Codex activity |
+| :---: | :---: |
+| [![Behavior page with cursor dodge, fullscreen and screenshot controls, and global shortcuts](docs/images/desktop.png)](docs/images/desktop.png) | [![Harnesses page with a simulated Codex command bubble, While Active selected, and the Local API off](docs/images/codex.png)](docs/images/codex.png) |
+| Tune dodge speed and return delay, hide during fullscreen or screenshots, and assign global shortcuts. | Preview a command bubble and choose how long activity stays visible. |
 
-Settings is organized into **Pet**, **Behavior**, **Rules**, **Harnesses**, **Accessibility** and **System**. The live preview shows the active pet, opacity, motion preference and speech-bubble palette while you make changes.
+**System** follows Windows light or dark mode using Sidestep's ivory, plum, and orange palette. You can also choose **Light**, **Dark**, **Custom**, or **Follow Sprite**. Windows contrast themes take precedence.
 
-The default **System** theme follows the Sidestep logo colors and Windows appearance. **Light**, **Dark**, **Custom** and **Follow Sprite** themes are also available. High Contrast takes precedence so controls and labels remain readable.
+## Get started on Windows
 
-Speech bubbles use crisp high-DPI text rendering, balanced padding and strong contrast. **Bubble Duration** offers **Temporary**, **While Active** and **Always Visible**.
-
-## Get started on Windows x64
-
-Choose one download. Both include Pip, the image decoder and built-in agent connections.
-
-| Download | How to use it |
+| Download | What to expect |
 | --- | --- |
-| [Online Setup](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Setup-win-x64.exe) | Setup downloads and verifies the matching Portable EXE, then installs Sidestep for your Windows account. |
-| [Portable EXE](https://github.com/knife8435/sidestep/releases/latest/download/Sidestep-Portable-win-x64.exe) | Put the file in a writable folder and run it. Settings and pets stay in the adjacent `data\\` folder. |
+| **Online Setup** | Downloads and verifies the matching Portable EXE, then installs Sidestep for your Windows account. Internet is required for installation. |
+| **Portable EXE** | Runs from a writable folder. Settings and imported pets stay in the adjacent `data\` folder. |
 
-Hold **Shift** or **Alt** and drag Pip to set a new home. Click the tray icon to open Settings.
+Left-click Sidestep's tray icon to open Settings. Hold **Shift** or **Alt** and drag Pip to save a new home. Use **Rules** to hide Pip when specific apps are in front, or **Accessibility** to adjust opacity and motion. Import a GIF, WebP, PNG frame sequence, or [Petdex link](docs/PETS.md#import-from-petdex) from the **Pet** page.
 
-## Make it yours
+Already on v1.0.1–v1.0.4? Use **Tray → Updates → Check for updates**. In v1.1.0, update checks are also available under **System**. See [upgrade and verification instructions](docs/USAGE.md#settings-and-updates) if you prefer to update manually.
 
-- **Pet** · Adjust size, set a home, or import an animated GIF, WebP, PNG sequence or [custom sprite pack](docs/PETS.md).
-- **Behavior** · Tune cursor dodge, return delay, battery saver and global shortcuts.
-- **Rules** · Hide Pip while selected apps are in front.
-- **Accessibility** · Adjust opacity, reduced motion and high contrast.
-- **System** · Follow Windows, choose a theme, enter custom colors or use **Follow Sprite**.
-- **Harnesses** · Connect Codex, Claude Code or Antigravity and choose how activity appears.
+## Optional agent activity
 
-## Native Codex activity
+Open **Harnesses** to connect **Codex**, **Claude Code**, or **Antigravity**. Choose **Off**, **Labels**, or **Bubbles**. Bubbles offer three durations. **Temporary** fades after a short time, **While Active** stays through the current activity, and **Always Visible** shows a quiet bubble between events.
 
-Native Codex labels cover model requests, shell commands, file reads, file edits, web searches, tool results and failures. They use fixed generic labels and never display or log prompts, command contents, file paths, tool output or reasoning details.
+Codex can show fixed labels for thinking, commands, reads, edits, searches, and results. Already connected? Choose **Add more activity labels** and review the new hooks in Codex. Native Codex labels do not display or log prompts, command contents, file paths, tool output, or reasoning. **Checking permissions…** means a check is underway. Look in Codex to see whether it needs your input.
 
-The native integration works without Node.js and without enabling the optional HTTP API. Existing Codex and Claude Code hooks remain compatible.
+Built-in connections work without Node.js or the HTTP API. Other tools can use the [opt-in adapters](adapters/README.md) or [send a local event](docs/USAGE.md#send-a-local-event). The local API is off by default. If you enable it, only send text you're comfortable displaying in a bubble.
 
-Screenshot selection temporarily hides Pip. Normal screen sharing and whole-display recording keep Pip visible whenever no other hide rule applies. Sidestep does not use capture-exclusion flags.
+## Source and platform previews
 
-## macOS and Linux previews
+Windows x64 is the supported desktop release. For the v1.1.0 code, use the [versioned source archive](https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-1.1.0-preview-source.zip). The GitHub `main` snapshot checked for this update still declares v1.0.4.
 
-The macOS and Linux X11 builds are unsigned development previews that exercise the shared overlay, motion, visibility, cadence and local event code. They do not include the Windows Settings window, native hook installer or updater.
+The v1.1.0 source archive includes time-limited **macOS** and **Linux X11** overlay previews. Build on the target machine using the [platform guide](docs/PLATFORMS.md#build-and-run-the-preview). The previews show Pip and exercise overlay behavior without the Windows Settings UI, desktop bubbles, native hook installation, or updater. Linux needs composited X11. The published Linux tarball is a simulation fixture. Use the source archive to try the overlay.
 
-See [docs/PLATFORMS.md](docs/PLATFORMS.md) for native build commands and platform checks.
+On Windows, extract the v1.1.0 source archive and follow the [build guide](docs/BUILDING.md) to set up Rust and the native build tools. Then run `cargo build --locked --release` from the directory containing `Cargo.toml`.
 
-## Build and contribute
-
-Sidestep uses Rust and native platform backends. With the required build tools installed, run:
-
-```sh
-cargo build --locked --release
-cargo test --locked --release --lib --bin Sidestep -- --test-threads=1
-```
-
-[Report a bug](https://github.com/knife8435/sidestep/issues) · [Build and test](docs/BUILDING.md) · [Release guide](docs/RELEASING.md) · [Changelog](CHANGELOG.md)
+[Report a bug](https://github.com/knife8435/sidestep/issues) · [v1.1.0 release notes](https://github.com/knife8435/sidestep/releases/tag/v1.1.0)
 
 ## License
 
-The original code and Pip artwork are available under the [MIT License](LICENSE). WebP and Rust dependencies retain their own licenses. Imported pets belong to their respective creators.
+The original code and Pip artwork are available under the [MIT License](LICENSE). Bundled dependencies retain their own licenses. Imported pets belong to their respective creators.
