@@ -2,7 +2,7 @@
 
 Windows x64 is the supported desktop release. The macOS and Linux binaries are **time-limited overlay previews**. They show one bundled Pip icon and exercise shared motion, visibility, cadence, preferences and local events. They do not install anything, write preferences, or change any client profile. With a source ZIP, extract it and go straight to [Build and run the preview](#build-and-run-the-preview).
 
-**Use the v1.1.0.1 source for preview builds.** The previously published v1.1.0 Linux tarball contains a simulation script. Build from the updated source or use a matching manual workflow artifact. Run `file ./Sidestep` before launching a bundle. Expect a Mach-O executable on macOS or ELF executable on Linux.
+**Use the v1.1.1 source for preview builds.** The previously published v1.1.0 Linux tarball contains a simulation script. Build from the updated source or use a matching manual workflow artifact. Run `file ./Sidestep` before launching a bundle. Expect a Mach-O executable on macOS or ELF executable on Linux.
 
 ## Try an unsigned test bundle
 
@@ -79,6 +79,18 @@ Edit only the trial file and relaunch each time. On Windows use the correspondin
 | Accessibility → Dodge pause | `SummonPauseMs` | `700`, `2000`, `5000`. Summon holds the pet at home for this many milliseconds. Windows also pauses after a drag. |
 | Harnesses → Work timeout | `WorkTimeoutMinutes` | `5`, `15`, `30`. Each new work event renews its activity lifetime. Explicit HTTP `ttl_seconds`, approvals, terminal events and the short Temporary caption keep their own timers. |
 
+### Additional source-build controls
+
+All three switches start off and are read at launch by both previews. Set one key at a time in the temporary profile.
+
+| Windows Settings | JSON key | Preview behavior when enabled |
+| --- | --- | --- |
+| Accessibility → Clear on hover | `ClearOnHover` | With `ReducedMotion` set to `On` or `Primary.Dodge` set to `false`, move the pointer over Pip. Expect Pip to disappear, then return 8 units beyond the square or when pointer input is lost. |
+| Harnesses → State only | `StateOnlyCaptions` | The macOS status tooltip shows only the action. X11 computes the same label without a tray. |
+| Harnesses → Steady colors | `SteadyBubbleColors` | Both previews accept the setting. Only Windows renders bubbles and samples their colors. |
+
+Windows also supports **Pet → Move home**. Both previews restore its saved custom position on their primary work area. Only Windows receives native hook signals and shows delivery in the Harnesses footer.
+
 ### Synthetic events
 
 Omit `--listen` to keep the preview API off. In a second terminal, while the listener is running, send synthetic events to the trial port. POST should return `{"ok":true}` when queued. GET should return 404. Other local programs can post while the listener is enabled. Keep prompts, commands, paths and real session details out of the test.
@@ -111,7 +123,7 @@ The macOS status item tooltip should return to Sidestep three seconds after the 
 | Power | IOKit power source | Discharging system battery in sysfs, excluding peripheral batteries |
 | Accessibility | NSWorkspace Reduce Motion and Increase Contrast | Explicit preferences only |
 | Hotkeys | Carbon global shortcuts. Alt maps to Option. Letter keys use physical ANSI positions | XGrabKey with lock modifiers ignored. Alt assumes Mod1 |
-| Tray | Status item with Show or hide pet, Summon Pip and Quit | No tray integration |
+| Tray | Status item with Show or hide pet, a read-only pet name or temporary hide reason, Summon Pip and Quit | No tray integration |
 
 The focused fullscreen app can hide Pip even on another display. Unavailable process metadata leaves app rules inactive. Without XRandR 1.5 monitor data, X11 uses the root rectangle, which can include gaps in staggered layouts. X11 monitor bounds can include panels. Both previews honor a saved custom center on the primary display. Dragging and selecting a saved monitor remain Windows features.
 
@@ -139,6 +151,8 @@ Record the OS version, CPU architecture, session type, display arrangement and s
 
 ### macOS
 
+- [ ] Check the status menu while an app rule and fullscreen overlap. Fullscreen takes precedence. Leaving fullscreen should reveal the rule, and switching away should restore the pet name. Manual hiding should keep the name and survive both transitions.
+
 - [ ] First run without granting new permissions. Note any Gatekeeper, Accessibility or Screen Recording prompt and whether foreground and fullscreen checks work with the current permissions. The probe reads window metadata. Keep existing privacy settings intact.
 - [ ] Test Spaces, native fullscreen, a borderless window and a normal window above a fullscreen window from the same app. Check Finder and Dock. Test `TextEdit.app` and `com.apple.TextEdit` separately with a blank document.
 - [ ] Check Show or hide pet, Summon Pip and Quit in the status item. Check the tooltip updates during synthetic events and loses its activity text while hidden. With While Active, repeat the last POST without `ttl_seconds`. Expect expiry after five minutes of silence. At 15 or 30 minutes it should still be present at minute six. Check Reduce Motion and Increase Contrast in an isolated account.
@@ -151,6 +165,9 @@ Record the OS version, CPU architecture, session type, display arrangement and s
 - [ ] Repeat in a Wayland session and record whether XWayland is active. Test an X11 client and a native Wayland client separately. Note differences in focus, overlay stacking, pointer movement and hotkeys. With no X server, expect a short diagnostic and a nonzero exit.
 
 ### Windows-only follow-up
+
+- [ ] Focus **Move home** while dodging and while hidden. Test arrows and Shift+arrow, then restart and summon Pip. With **Clear on hover** active and motion reduced, check pointer jitter, modifier dragging and caption expiry while clear.
+- [ ] Inspect the tray reason during overlapping hide conditions. Focus a connection before and after a synthetic native signal and after restarting. Switch **State only** mid-event and check the original deadline. Try **Steady colors** on a multicolor animation, switch pets and enable high contrast. Compare the bubble and preview swatches.
 
 - [ ] Build with `cargo build --locked --release` and run only the trial copy on an [isolated Windows desktop](BUILDING.md#compile-and-run). Check Show/Hide, the read-only Current pet name, Mute/Unmute, Open settings and Quit. Compare each change with Settings. Try Alt + right-click, a conflicting shortcut and rebinding. Quit with a test request open, then restart and check the same port and shortcuts.
 - [ ] Exercise the [three controls](#three-settings-to-vary) with mouse and keyboard. Toggle rules live while keeping the saved list. Check each pause after Summon and after Shift/Alt drag. Restart and verify saved choices. Try a disposable v1.0.x profile, then a truncated or read-only copy. Check defaults, recovery backup or retry warning as appropriate.

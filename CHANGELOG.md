@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.1
+
+- Move home with the keyboard and clear stationary pets on hover. The tray explains temporary hiding.
+- Check native signal delivery per client, show state-only captions and keep speech bubble colors steady. All three new switches default off.
+- Hardened caption privacy, expiry and event ordering. Fixed transparent-frame palette fallback and Follow Sprite contrast. See the [release notes](docs/RELEASE-NOTES-1.1.1.md).
+
 ## 1.1.0.1
 
 - **Rules → Use app rules** pauses matching without deleting your saved apps. Rules stay enabled by default.

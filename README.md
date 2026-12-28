@@ -7,25 +7,24 @@
 <p align="center">A desktop pet that gives your cursor some room.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/knife8435/sidestep/releases/tag/v1.1.0.1">v1.1.0.1</a></strong> · Windows x64
+  <strong><a href="https://github.com/knife8435/sidestep/releases/tag/v1.1.1">v1.1.1</a></strong> · Windows x64
 </p>
 
 <p align="center">
-  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0.1/Sidestep-Setup-win-x64.exe">Online Setup</a> ·
-  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0.1/Sidestep-Portable-win-x64.exe">Portable EXE</a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.1/Sidestep-Setup-win-x64.exe">Online Setup</a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.1/Sidestep-Portable-win-x64.exe">Portable EXE</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/PETS.md">Make a pet</a>
 </p>
 
 Meet Pip. Move your pointer close and Pip scoots aside. Once the pointer moves away, Pip returns home. The overlay lets clicks pass through to the windows underneath. Pip runs offline with no account, API key, or coding tool required. You can also connect an agent to see its activity on your desktop.
 
-## What's new in v1.1.0.1
+## What's new in v1.1.1
 
-This hotfix improves recovery from damaged preferences, keeps expired captions out of Settings and tray tips, and adds three controls.
-
-- **Rules → Use app rules** pauses automatic hiding for specific apps without deleting your list.
-- **Harnesses → Work timeout** clears work status after 5, 15, or 30 minutes without a progress event. Choose a longer timeout for quiet tasks.
-- **Accessibility → Dodge pause** keeps Pip still for 700 ms, 2 seconds, or 5 seconds after you bring Pip home or finish dragging.
+- **Pet → Move home** places Pip with the arrow keys. Hold Shift for fine adjustments.
+- **Accessibility → Clear on hover** hides a stationary pet while the pointer is over it.
+- **Harnesses** shows whether a native signal arrived this run. **State only** removes names and custom details from captions. **Steady colors** keeps bubble colors consistent across animation frames.
+- Open the tray menu to see when screenshots, fullscreen apps or app rules are hiding Pip.
 
 ## Windows Settings
 
@@ -67,7 +66,7 @@ This hotfix improves recovery from damaged preferences, keeps expired captions o
 
 Left-click Sidestep's tray icon to open Settings. Hold **Shift** or **Alt** and drag Pip to save a new home. Use **Rules** to hide Pip when specific apps are in front, or **Accessibility** to adjust opacity and motion. Import a GIF, WebP, PNG frame sequence, or [Petdex link](docs/PETS.md#import-from-petdex) from the **Pet** page.
 
-**Upgrading?** From v1.1.0, choose **System → Check for updates**. From v1.0.2–v1.0.4, use **Tray → Updates → Check for updates**. If you're running v1.0.0 or v1.0.1, [upgrade manually](docs/USAGE.md#settings-and-updates) because those versions predate four-part release tags.
+**Upgrading?** From v1.1.0 or v1.1.0.1, choose **System → Check for updates**. From v1.0.2–v1.0.4, use **Tray → Updates → Check for updates**. If you're running v1.0.0 or v1.0.1, [upgrade manually](docs/USAGE.md#settings-and-updates).
 
 ## Optional agent activity
 
@@ -79,11 +78,11 @@ Built-in connections work without Node.js or the HTTP API. Other tools can use t
 
 ## Source and platform previews
 
-Windows x64 is the supported desktop release. To build it, extract the [v1.1.0.1 source ZIP](https://github.com/knife8435/sidestep/archive/refs/tags/v1.1.0.1.zip), follow the [Windows build guide](docs/BUILDING.md), and run `cargo build --locked --release` from the directory containing `Cargo.toml`.
+Windows x64 is the supported desktop release. To build it, extract the [v1.1.1 source ZIP](https://github.com/knife8435/sidestep/archive/refs/tags/v1.1.1.zip), follow the [Windows build guide](docs/BUILDING.md), and run `cargo build --locked --release` from the directory containing `Cargo.toml`.
 
 The same source includes time-limited **macOS** and **Linux X11** overlay previews. Follow the [platform guide](docs/PLATFORMS.md#build-and-run-the-preview) to build on the target machine. The previews show Pip without the Windows Settings UI, desktop bubbles, native hook installation, or updater. Linux needs composited X11. The older v1.1.0 Linux tarball contains only a simulation script.
 
-[Report a bug](https://github.com/knife8435/sidestep/issues) · [v1.1.0.1 release notes](https://github.com/knife8435/sidestep/releases/tag/v1.1.0.1)
+[Report a bug](https://github.com/knife8435/sidestep/issues) · [v1.1.1 release notes](https://github.com/knife8435/sidestep/releases/tag/v1.1.1)
 
 ## License
 

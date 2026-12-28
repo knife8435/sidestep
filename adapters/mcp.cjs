@@ -53,7 +53,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
     initialized = true;
     return reply(id, { result: {
       protocolVersion: versions.includes(params.protocolVersion) ? params.protocolVersion : versions[0],
-      capabilities: { tools: {} }, serverInfo: { name: 'sidestep', version: '1.1.0.1' }
+      capabilities: { tools: {} }, serverInfo: { name: 'sidestep', version: '1.1.1' }
     } });
   }
   if (!initialized) return error(id, -32002, 'Initialize first');

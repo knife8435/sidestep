@@ -1,6 +1,6 @@
 # Using Sidestep
 
-This guide covers Sidestep v1.1.0.1 for Windows x64. If you’re using v1.0.0 or v1.0.1, follow the [manual upgrade steps](#settings-and-updates) first.
+This guide covers Sidestep v1.1.1 for Windows x64. If you’re using v1.0.0 or v1.0.1, follow the [manual upgrade steps](#settings-and-updates) first.
 
 ## First launch
 
@@ -14,7 +14,7 @@ Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8
 To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
-$tag = 'v1.1.0.1'
+$tag = 'v1.1.1'
 $file = 'Sidestep-Portable-win-x64.exe'
 $url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
 $release = Invoke-RestMethod -Uri $url -ErrorAction Stop
@@ -49,6 +49,8 @@ If the pet still doesn't start at sign-in, check **Windows Settings → Apps →
 
 Hold **Shift** or **Alt** before moving onto the pet, then drag and release the mouse button where the pet should live. Ordinary clicks pass through. To open the pet’s context menu, hold **Alt** and right-click. **Bring to this screen** in that menu helps recover a pet after changing monitors. For a preset, open **Pet** and choose **Left**, **Center** or **Right** under **Home position**.
 
+For keyboard placement, focus **Pet → Move home**. Each arrow key moves the saved home by 8 logical pixels on the selected monitor. Hold **Shift** for 1 pixel. **Tab** leaves the control. Moving home while Pip is hidden keeps Pip hidden.
+
 Use **Pet** to adjust size and **Behavior** to adjust movement. Drag a slider or click its number and type a value. **Enter**, **Tab** or clicking away applies the edit. **Esc** cancels. Turn on **Dodge cursor** to edit the movement controls.
 
 | Control | Default | Range |
@@ -78,6 +80,8 @@ Open **Settings → Behavior**. **Hide in fullscreen** starts on. When a foregro
 
 Screenshot detection is best effort and focuses on Windows screenshot shortcuts and Snipping Tool selection. Screen recording and sharing can include the pet whenever it is visible. Use **Hide pet** when you need it out of a recording or share.
 
+Right-click the tray icon to see why Pip disappeared. The pet name gives way to **Hidden during screenshot**, **Hidden in fullscreen** or **Hidden by app rule**, in that order of priority. If you hid Pip yourself, the menu keeps the pet name and offers **Show pet**.
+
 **Battery saver** starts on. When Windows reports battery power, Sidestep checks the pointer and refreshes the animation less often. Dragging stays responsive, and normal timing returns automatically when you plug in. These options save as `HideDuringCapture` and `BatterySaver`.
 
 ![Behavior settings with screenshot hiding, battery saver and fullscreen hiding enabled](images/desktop.png)
@@ -101,7 +105,9 @@ Turn off **Use app rules** to pause matching without deleting any names. You can
 
 Under **Settings → Accessibility**, choose **System**, **On** or **Off** for each preference. **Reduced motion** pauses dodging and shows a still frame for each activity. You can still move the pet manually. A Windows contrast theme always takes precedence, even if **High contrast** is set to **Off** in Sidestep. **On** uses black and white when Windows contrast is inactive. **Pet opacity** applies to the desktop sprite and ranges from 35% to 100%. Click its value to type an exact percentage. Both accessibility preferences default to **System** and opacity defaults to **100%**.
 
-**Dodge pause** holds the pet still after you bring it home or drop it. Choose 700 ms (default), 2 s or 5 s. This saves as `SummonPauseMs`. The separate **Return delay** controls how long the pet waits after dodging.
+Turn on **Clear on hover** to read beneath a stationary pet. With **Reduced motion** active or **Dodge cursor** off, Pip and the caption disappear as the pointer enters the pet’s square. Move 8 logical pixels clear or hold **Shift** or **Alt** to interact. Activity timers keep running. This option starts off.
+
+**Dodge pause** holds the pet still after you bring it home, move it by keyboard or drop it. Choose 700 ms (default), 2 s or 5 s. This saves as `SummonPauseMs`. The separate **Return delay** controls how long the pet waits after dodging.
 
 ## Bring your own pet
 
@@ -117,6 +123,8 @@ Open **Harnesses** and choose **Bubbles** under **Activity**. Click **Waiting** 
 | Labels (default) | A compact status above the pet |
 | Bubbles | A speech bubble with the agent, action and optional event detail |
 
+Turn on **State only** to show just the action, such as **Thinking…**, in captions, the live preview and the tray tip. This hides agent names and custom messages immediately and keeps the original expiry time. The switch starts off and remembers your choice while muted.
+
 **Mute bubbles** in the tray toggles the last text style on and off. The pet can still react while text is muted. Sidestep saves `ShowActivity` for visibility and `SpeechBubbles` for the style. Bubbles move below the pet near the top of the screen and disappear during a drag.
 
 | Bubble duration | What to expect |
@@ -127,7 +135,7 @@ Open **Harnesses** and choose **Bubbles** under **Activity**. Click **Waiting** 
 
 An event’s lifetime still limits how long its message can appear. In all modes **Done** lasts up to four seconds, even when an adapter requests a longer animation. The selected mode is saved as `BubbleDuration`.
 
-Bubble colors follow the visible pixels of the current sprite frame. If there is no usable color, Sidestep uses the theme palette. High contrast always uses its own palette for readable text.
+Bubble colors follow the current sprite frame by default. If that frame is transparent, the bubble and preview swatches use the idle frame. To keep the idle color throughout an animation, choose **Bubbles** and turn on **Steady colors** under **Bubble duration**. If the idle frame also has no usable color, Sidestep uses the theme palette. High contrast always uses its own palette for readable text.
 
 | Sprite-matched bubble | High-contrast bubble |
 | --- | --- |
@@ -140,6 +148,8 @@ Bubble colors follow the visible pixels of the current sprite frame. If there is
 1. Choose **Connect** beside Codex, Claude Code or Antigravity. Check the file path in the confirmation. Sidestep backs up an existing settings file beside the original before editing it.
 2. Review any new commands in your coding tool. In [Codex Desktop](https://learn.chatgpt.com/docs/hooks) open **Settings → Hooks**. In Codex CLI use `/hooks`. Review and trust only the commands you recognize. Reload the client if needed and submit a fresh prompt.
 3. Keep Sidestep running in the same Windows session. Built-in connections use the Sidestep EXE directly and need neither Node.js nor the local API. For the single-file build, keep the original filename or use `Sidestep.exe` so the connection can recognize it.
+
+Hover over **Connect** or **Disconnect**, or focus it with **Tab**. The footer reports whether Sidestep has received a native signal for that client during this run. A receipt confirms delivery only. It resets on restart or after a successful connection change. **Try a reaction** and local API events do not count.
 
 ### Codex connections
 
@@ -207,9 +217,9 @@ If you see **Could not save preferences**, check that the file and folder are wr
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **System → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-**Coming from v1.0.0 or v1.0.1?** Download v1.1.0.1 manually. Support for four-part hotfix tags starts with v1.0.2. [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
+**Coming from v1.0.0 or v1.0.1?** Download v1.1.1 manually. Support for four-part hotfix tags starts with v1.0.2. [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
 
-**Coming from v1.0.2–v1.1.0?** Choose **Tray → Updates → Check for updates**. In v1.1.0, you can also check from **System**. Select the offered version, choose **Update and restart** and confirm. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement.
+**Coming from v1.0.2–v1.1.0.1?** Choose **Tray → Updates → Check for updates**. In v1.1.0 and v1.1.0.1, you can also check from **System**. Select the offered version, choose **Update and restart** and confirm. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement.
 
 - **Portable** keeps the EXE name, `data\` and any `Sidestep.portable` marker. Sidestep restarts from the new EXE and tries to restore the old one if launch fails. For manual recovery, quit the app, move the new EXE aside and copy `data\updates\<version>\previous.bak` back to the original EXE path and filename.
 - **Installed** opens the verified Setup and closes Sidestep. Setup downloads the matching app, checks it against the digest embedded in Setup, then upgrades and verifies the installation before restarting Sidestep. If you cancel, reopen Sidestep from Start. If Windows asks for a reboot, restart Windows first.
