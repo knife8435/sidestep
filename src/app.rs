@@ -1,6 +1,8 @@
 //! UI-thread coordinator. Workers communicate through separate typed queues.
 //! Native commands are queued. A nested Windows menu or dialog pump can still
 //! advance the pet while the main loop is suspended (see modal.rs).
+#[cfg(test)]
+mod exit_tests;
 mod modal;
 pub(crate) use modal::during_modal;
 #[cfg(test)]
@@ -9,21 +11,25 @@ mod tests;
 use crate::{
     accessibility::{self, ContrastColors, SystemPreferences},
     activity::{self, Activity, Board, Event, AGENTS},
-    battery, capture,
+    battery,
     config::{Preferences, Save},
     dashboard::{self, Action, Dashboard, View},
     dialogs,
     feed::{self, Feed},
-    fullscreen, hooks,
-    hotkeys::Hotkeys,
+    hooks,
     layer::Layer,
-    menu::{self, Command, Tray},
+    menu::{self, Command},
     native::{self, Notice, Window},
     petdex,
+    platform::Win32Backend,
     position::{Monitor, Placement},
     sprites::{Book, Frame, Library, Playback},
     startup::Registration,
     update::Updater,
+};
+use sidestep_core::i18n::{self, tr};
+use sidestep_core::platform::{
+    resolve_visibility, Foreground, OverlayImage, OverlayRect, PlatformBackend, Visibility,
 };
 use std::{
     collections::VecDeque,
@@ -45,8 +51,8 @@ struct Drag {
 impl Drag {
     fn target(&self, p: POINT) -> POINT {
         POINT {
-            x: p.x + self.dx,
-            y: p.y + self.dy,
+            x: p.x.saturating_add(self.dx),
+            y: p.y.saturating_add(self.dy),
         }
     }
 }
@@ -75,11 +81,9 @@ pub struct App {
     contrast: Option<ContrastColors>,
     dark: bool,
     system_accessibility: SystemPreferences,
-    capture: capture::Capture,
     capturing: bool,
     unplugged: bool,
     next_fullscreen: u64,
-    hotkeys: Hotkeys,
     drag: Option<Drag>,
     was_modifier: bool,
     pause_until: u64,
@@ -89,15 +93,19 @@ pub struct App {
     interval: u32,
     board: Board,
     current: Option<Activity>,
+    tray_order: Option<u64>,
+    idle_activity: Activity,
+    bubble_expiry: Option<u64>,
     feed: Option<Feed>,
     links: [bool; 3],
+    codex_details: bool,
     startup: Option<Registration>,
     run_at_startup: bool,
     panel: Option<Dashboard>,
     failure: Option<String>,
     updates: Updater,
     installing: bool,
-    tray: Tray,
+    backend: Win32Backend,
     icon: HICON,
     dialogs: VecDeque<modal::Dialog>,
     // Drop the receiver last so no other resource loses its target during teardown.
@@ -107,7 +115,8 @@ pub struct App {
 impl App {
     pub fn new(root: PathBuf) -> Result<Self, String> {
         let receiver = Window::receiver()?;
-        let mut options = Preferences::load(&root);
+        let (mut options, save) = Save::load(&root);
+        set_language(&options.language);
         let library = Library::new(&root);
         let area = Monitor::selected(&options.primary.screen);
         let mut failure = None;
@@ -121,7 +130,10 @@ impl App {
                 book
             }
             Err(e) => {
-                failure = Some(format!("Your last pack could not be opened. {e}"));
+                failure = Some(i18n::format(
+                    "Your last pack could not be opened. {error}",
+                    &[("error", tr(&e))],
+                ));
                 options.primary.pet = "pip".into();
                 let style = options.primary.style("pip");
                 library.pets[0].open(area.decode(style.size()), style.crisp)?
@@ -129,22 +141,20 @@ impl App {
         };
         options.primary.remember();
         let position = Placement::new(area, &options.primary);
-        let pet = Layer::new("Sidestep companion")?;
-        capture::exclude(pet.window.0, options.hide_during_capture);
         let icon = native::icon();
         if icon.is_null() {
             return Err("Could not load Pip’s tray icon.".into());
         }
-        let tray = Tray::new(receiver.0, icon);
+        let mut backend = Win32Backend::new(receiver.0, icon);
+        let pet = backend.create_overlay(tr("Sidestep companion"))?;
         let updates = Updater::new(&options.update_url, &root, receiver.0, native::UPDATE);
-        let mut hotkeys = Hotkeys::new(receiver.0);
         for (index, binding) in [&options.toggle_hotkey, &options.summon_hotkey]
             .into_iter()
             .enumerate()
         {
             // Keep unavailable bindings in the profile so the user can see
             // and change them, or retry after the other app has closed.
-            let _ = hotkeys.set(index, binding);
+            let _ = backend.set_hotkey(index, binding);
         }
         #[cfg(test)]
         let startup = Some(Registration::isolated(
@@ -156,7 +166,7 @@ impl App {
         let mut host = Self {
             root,
             options,
-            save: Save::default(),
+            save,
             library,
             pet_download: None,
             book,
@@ -175,11 +185,9 @@ impl App {
             contrast: None,
             dark: false,
             system_accessibility: SystemPreferences::default(),
-            capture: capture::Capture::default(),
             capturing: false,
-            unplugged: battery::unplugged(),
+            unplugged: backend.on_battery(),
             next_fullscreen: 0,
-            hotkeys,
             drag: None,
             was_modifier: false,
             pause_until: 0,
@@ -189,15 +197,19 @@ impl App {
             interval: 0,
             board: Board::default(),
             current: None,
+            tray_order: None,
+            idle_activity: Activity::idle(),
+            bubble_expiry: None,
             feed: None,
             links: [false; 3],
+            codex_details: false,
             startup,
             run_at_startup: false,
             panel: None,
             failure,
             updates,
             installing: false,
-            tray,
+            backend,
             icon,
             dialogs: VecDeque::new(),
             receiver,
@@ -241,11 +253,11 @@ impl App {
                 && self
                     .failure
                     .as_deref()
-                    .is_some_and(|s| s.starts_with("Could not save preferences"))
+                    .is_some_and(|s| s == tr(Save::RETRY) || s == tr(Save::RECOVERED))
             {
                 self.failure = None;
             }
-            self.notify(text, error);
+            self.notify(tr(text), error);
         }
     }
     fn changed(&mut self) {
@@ -254,12 +266,13 @@ impl App {
         self.wake();
     }
     fn refresh_accessibility(&mut self) {
-        self.system_accessibility = accessibility::system_preferences();
+        self.system_accessibility = self.backend.accessibility();
         self.apply_accessibility();
     }
     fn apply_accessibility(&mut self) {
         let system = self.system_accessibility;
-        let reduced = accessibility::resolve(&self.options.reduced_motion, system.reduced_motion);
+        let resolved = system.resolved(&self.options.reduced_motion, &self.options.high_contrast);
+        let reduced = resolved.reduced_motion;
         if reduced != self.reduced_motion {
             self.position.motion.settle_home();
             self.playback = Playback::default();
@@ -267,14 +280,13 @@ impl App {
             self.reduced_motion = reduced;
         }
         let dark = dashboard::is_dark(&self.options.theme);
-        let contrast = accessibility::resolve(&self.options.high_contrast, system.high_contrast)
-            .then(|| {
-                if system.high_contrast && !cfg!(test) {
-                    ContrastColors::system()
-                } else {
-                    ContrastColors::fallback(dark)
-                }
-            });
+        let contrast = resolved.high_contrast.then(|| {
+            if system.high_contrast && !cfg!(test) {
+                ContrastColors::system()
+            } else {
+                ContrastColors::fallback(dark)
+            }
+        });
         if self.contrast != contrast || self.dark != dark {
             self.contrast = contrast;
             self.dark = dark;
@@ -291,6 +303,16 @@ impl App {
     fn owner(&self) -> HWND {
         self.panel.as_ref().map_or(null_mut(), Dashboard::hwnd)
     }
+    fn ui_palette(&self) -> dashboard::theme::Palette {
+        dashboard::theme::Palette::resolve(
+            &self.options.theme,
+            self.dark,
+            &self.options.custom_colors,
+            self.book.idle().sprite_color(),
+            self.contrast,
+        )
+    }
+
     fn sync(&self) {
         let Some(d) = &self.panel else { return };
         let p = &self.options.primary;
@@ -302,7 +324,11 @@ impl App {
             hide_capture: self.options.hide_during_capture,
             battery_saver: self.options.battery_saver,
             app_hide_rules: self.options.app_hide_rules.clone(),
+            app_rules_enabled: self.options.app_rules_enabled,
+            work_timeout_minutes: self.options.work_timeout_minutes,
+            summon_pause_ms: self.options.summon_pause_ms,
             reduced_motion: self.options.reduced_motion.clone(),
+            motion_reduced: self.reduced_motion,
             pet_opacity: self.options.pet_opacity,
             high_contrast: self.options.high_contrast.clone(),
             contrast: self.contrast,
@@ -311,8 +337,8 @@ impl App {
                 self.options.summon_hotkey.clone(),
             ],
             hotkey_conflicts: [
-                !self.options.toggle_hotkey.is_empty() && !self.hotkeys.bound(0),
-                !self.options.summon_hotkey.is_empty() && !self.hotkeys.bound(1),
+                !self.options.toggle_hotkey.is_empty() && !self.backend.hotkey_bound(0),
+                !self.options.summon_hotkey.is_empty() && !self.backend.hotkey_bound(1),
             ],
             run_at_startup: self.run_at_startup,
             dodge: p.dodge,
@@ -322,12 +348,22 @@ impl App {
             size: p.size(),
             dock: p.dock,
             theme: self.options.theme.clone(),
+            custom_colors: self.options.custom_colors.clone(),
+            theme_sample: self.book.idle().sprite_color(),
+            language: self.options.language.clone(),
+            bubble_duration: self.options.bubble_duration,
             labels: self.options.show_activity,
             speech_bubbles: self.options.speech_bubbles,
             listening: self.feed.is_some(),
             port: self.options.local_api_port,
             linked: self.links,
+            codex_details: self.codex_details,
             activity: self.current.clone(),
+            bubble_activity: self.bubble_at(self.time()).cloned(),
+            auto_update: self.options.auto_update,
+            update_busy: self.updates.busy(),
+            update_status: self.updates.status(),
+            update_action: self.updates.action(),
         });
     }
     pub fn show(&mut self) {
@@ -340,7 +376,7 @@ impl App {
                 Err(e) => {
                     self.dialog(
                         move || {
-                            dialogs::message(null_mut(), "Sidestep", &e, MB_OK | MB_ICONWARNING)
+                            dialogs::message(null_mut(), "Sidestep", tr(&e), MB_OK | MB_ICONWARNING)
                         },
                         |_, _| {},
                     );
@@ -398,7 +434,7 @@ impl App {
             self.anchor();
         }
         if greet {
-            self.welcome = self.time() + 730;
+            self.welcome = self.time().saturating_add(730);
         }
         self.changed();
     }
@@ -409,7 +445,7 @@ impl App {
         }
         match self.open(&p.pet) {
             Ok(book) => self.replace(p.pet.clone(), book, false),
-            Err(e) => self.notify(&e, true),
+            Err(e) => self.notify(tr(&e), true),
         }
     }
     fn select(&mut self, id: String) {
@@ -418,16 +454,25 @@ impl App {
         }
         match self.open(&id) {
             Ok(book) => self.replace(id, book, true),
-            Err(e) => self.notify(&format!("Cannot open this pet. {e}"), true),
+            Err(e) => self.notify(
+                &i18n::format("Cannot open this pet. {error}", &[("error", tr(&e))]),
+                true,
+            ),
         }
     }
     pub fn import(&mut self, path: &Path) {
         match self.library.import(path, self.position.area.decode(112)) {
             Ok((entry, book)) => {
                 self.replace(entry.id, book, true);
-                self.notify(&format!("Added {} to your pets.", entry.name), false);
+                self.notify(
+                    &i18n::format("Added {name} to your pets.", &[("name", &entry.name)]),
+                    false,
+                );
             }
-            Err(e) => self.notify(&format!("Import failed. {e}"), true),
+            Err(e) => self.notify(
+                &i18n::format("Import failed. {error}", &[("error", tr(&e))]),
+                true,
+            ),
         }
     }
     fn paste_pet(
@@ -436,20 +481,20 @@ impl App {
         confirm: impl FnOnce(HWND, &str, &str) -> bool + 'static,
     ) {
         if self.pet_download.is_some() {
-            self.notify("A Petdex download is already in progress.", true);
+            self.notify(tr("A Petdex download is already in progress."), true);
             return;
         }
         let link = match link {
             Ok(link) => link,
-            Err(error) => return self.notify(error, true),
+            Err(error) => return self.notify(tr(error), true),
         };
         let owner = self.owner();
-        let prompt = format!(
-            "Download “{}” from Petdex and switch to this pet?\r\n\r\nSidestep will request the public catalog and the pet ZIP from assets.petdex.dev, then validate and save the pack in your library.",
-            link.slug()
+        let prompt = i18n::format(
+            "Download “{name}” from Petdex and switch to this pet?\r\n\r\nSidestep will request the public catalog and the pet ZIP from assets.petdex.dev, then validate and save the pack in your library.",
+            &[("name", link.slug())],
         );
         self.dialog(
-            move || confirm(owner, "Import from Petdex", &prompt),
+            move || confirm(owner, tr("Import from Petdex"), &prompt),
             move |app, yes| {
                 if yes {
                     let root = app.root.clone();
@@ -481,9 +526,9 @@ impl App {
             });
         if worker.is_ok() {
             self.pet_download = Some(rx);
-            self.notify("Downloading from Petdex…", false);
+            self.notify(tr("Downloading from Petdex…"), false);
         } else {
-            self.notify("Could not start the Petdex download.", true);
+            self.notify(tr("Could not start the Petdex download."), true);
         }
     }
 
@@ -497,7 +542,7 @@ impl App {
         self.pet_download = None;
         match result {
             Ok(pack) => self.import(pack.path()),
-            Err(error) => self.notify(error, true),
+            Err(error) => self.notify(tr(error), true),
         }
     }
 
@@ -510,16 +555,22 @@ impl App {
             Ok(book) => {
                 self.replace(selected, book, false);
                 if missing {
-                    self.notify("The selected pet is missing. Using Pip.", true);
+                    self.notify(tr("The selected pet is missing. Using Pip."), true);
                 } else {
-                    self.notify("Refreshed your pet library.", false);
+                    self.notify(tr("Refreshed your pet library."), false);
                 }
             }
             Err(e) => {
                 if let Ok(book) = self.open("pip") {
                     self.replace("pip".into(), book, false);
                 }
-                self.notify(&format!("Could not reload this pet. Using Pip. {e}"), true);
+                self.notify(
+                    &i18n::format(
+                        "Could not reload this pet. Using Pip. {error}",
+                        &[("error", tr(&e))],
+                    ),
+                    true,
+                );
             }
         }
     }
@@ -529,7 +580,7 @@ impl App {
         };
         let name = entry.name.clone();
         let owner = self.owner();
-        let prompt=format!("Remove {name} from your library?\r\n\r\nOnly Sidestep’s copy moves to the removed folder. The original stays in place.");
+        let prompt=i18n::format("Remove {name} from your library?\r\n\r\nOnly Sidestep’s copy moves to the removed folder. The original stays in place.", &[("name", &name)]);
         self.dialog(
             move || dialogs::confirm(owner, "Remove imported pet", &prompt),
             move |app, yes| {
@@ -549,9 +600,12 @@ impl App {
         match self.library.remove(id) {
             Ok(()) => {
                 self.sync();
-                self.notify(&format!("Removed {name} from the library."), false);
+                self.notify(
+                    &i18n::format("Removed {name} from the library.", &[("name", name)]),
+                    false,
+                );
             }
-            Err(e) => self.notify(&e, true),
+            Err(e) => self.notify(tr(&e), true),
         }
     }
     fn toggle(&mut self) {
@@ -559,12 +613,12 @@ impl App {
         self.next_fullscreen = 0;
         if self.visible {
             self.anchor();
-            self.welcome = self.time() + 650;
+            self.welcome = self.time().saturating_add(650);
         } else {
             self.fullscreen = false;
             self.app_rule_hidden = false;
             self.capturing = false;
-            self.capture = capture::Capture::default();
+            self.backend.capture.pause();
             self.hide_layers();
         }
         self.sync();
@@ -572,11 +626,11 @@ impl App {
     }
     fn hide_layers(&mut self) {
         self.drag = None;
-        self.pet.hide();
+        self.backend.hide_overlay(&mut self.pet);
         self.clear_caption();
     }
     fn hotkey(&mut self, w: usize, l: isize) {
-        let Some(index) = self.hotkeys.action(w, l) else {
+        let Some(index) = self.backend.hotkey_action(w, l) else {
             return;
         };
         if let Some(panel) = &self.panel {
@@ -599,7 +653,7 @@ impl App {
             self.next_fullscreen = 0;
             self.anchor();
             self.finish_resize();
-            self.pause_until = self.time() + 700;
+            self.pause_until = self.options.summon_deadline(self.time());
             self.sync();
             self.wake();
         }
@@ -611,24 +665,19 @@ impl App {
         self.changed();
     }
     fn grab(&mut self, p: POINT) {
-        if !crate::app_rules::resolve_visibility(
-            self.visible,
-            self.fullscreen,
-            self.capturing,
-            self.app_rule_hidden,
-        ) {
+        if !self.visibility().draws() {
             return;
         }
         let center = self.position.point();
         self.drag = Some(Drag {
-            dx: center.x - p.x,
-            dy: center.y - p.y,
+            dx: center.x.saturating_sub(p.x),
+            dy: center.y.saturating_sub(p.y),
         });
         self.wake();
     }
     fn release(&mut self, p: Option<POINT>) {
         let Some(drag) = self.drag.take() else { return };
-        self.pet.release();
+        self.backend.release_pointer(&self.pet);
         if let Some(point) = p {
             let dest = drag.target(point);
             let area = Monitor::at(dest);
@@ -636,7 +685,7 @@ impl App {
             self.position = Placement::new(area, &self.options.primary);
             self.clear_caption();
             self.finish_resize();
-            self.pause_until = self.time() + 700;
+            self.pause_until = self.options.summon_deadline(self.time());
             self.changed();
         }
     }
@@ -655,23 +704,27 @@ impl App {
                     error.kind(),
                     io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
                 ) {
-                    "is already in use"
+                    "Port {port} is already in use."
                 } else {
-                    "is unavailable"
+                    "Port {port} is unavailable."
                 };
+                let reason = i18n::format(reason, &[("port", &port.to_string())]);
                 let fallback = if self.feed.is_some() {
-                    format!("Still listening on {}.", self.options.local_api_port)
+                    i18n::format(
+                        "Still listening on {port}.",
+                        &[("port", &self.options.local_api_port.to_string())],
+                    )
                 } else {
-                    "Choose another port under Agents.".into()
+                    tr("Choose another port under Harnesses.").into()
                 };
-                self.notify(&format!("Port {port} {reason}. {fallback}"), true);
+                self.notify(&format!("{reason} {fallback}"), true);
                 self.sync();
                 false
             }
         }
     }
     fn receive(&mut self, ev: Event, arrived: u64) {
-        self.board.push(ev, arrived);
+        self.board.push_with_preferences(ev, arrived, &self.options);
         self.welcome = 0;
         self.wake();
     }
@@ -693,30 +746,84 @@ impl App {
         if latest.map(|a| a.order) == self.current.as_ref().map(|a| a.order) {
             if let (Some(next), Some(active)) = (latest, &mut self.current) {
                 active.until = next.until;
+                active.event.ttl = next.event.ttl;
+            }
+            if self.bubble_expiry.is_some_and(|expiry| now >= expiry) {
+                self.bubble_expiry = None;
+                // Always Visible switches from Done to Idle even if the
+                // adapter's animation and the sprite palette stay unchanged.
+                self.caption = None;
+                self.sync();
             }
             return;
         }
         self.current = latest.cloned();
-        self.clear_caption();
-        self.tray
-            .tip(self.current.as_ref().map(|a| a.label.as_str()));
+        self.track_bubble_expiry();
+        if self.options.show_activity
+            && self.options.speech_bubbles
+            && self.drag.is_none()
+            && self.bubble_at(now).is_some()
+        {
+            // Replace the pixels on the next draw without hiding the window
+            // between two visible reactions.
+            self.caption = None;
+        } else {
+            self.clear_caption();
+        }
         self.sync();
+    }
+    fn update_tray_status(&mut self, now: u64, force: bool) {
+        let status = Activity::caption_at(
+            &self.options,
+            self.current.as_ref(),
+            &self.idle_activity,
+            now,
+            self.visibility().draws(),
+        );
+        let order = status.map(|a| a.order);
+        if force || self.tray_order != order {
+            self.tray_order = order;
+            self.backend.tray_tip(status.map(|a| a.label.as_str()));
+        }
     }
     fn clear_caption(&mut self) {
         self.caption = None;
         self.caption_color = None;
         if let Some(label) = &mut self.label {
-            label.hide();
+            self.backend.hide_overlay(label);
         }
     }
+    fn track_bubble_expiry(&mut self) {
+        // Labels keep their brief deadline even after switching away
+        // from While Active or Always Visible in the middle of a task.
+        self.bubble_expiry = self.current.as_ref().and_then(|active| {
+            if self.options.speech_bubbles {
+                active.bubble_expiry(self.options.bubble_duration)
+            } else {
+                Some(active.label_until)
+            }
+        });
+    }
+    fn bubble_at(&self, now: u64) -> Option<&Activity> {
+        Activity::caption_at(
+            &self.options,
+            self.current.as_ref(),
+            &self.idle_activity,
+            now,
+            true,
+        )
+    }
     fn draw_caption(&mut self, at: POINT, now: u64, sprite_color: Option<u32>) {
-        let Some(active) = self
-            .current
-            .as_ref()
-            .filter(|a| self.options.show_activity && self.drag.is_none() && now < a.label_until)
-        else {
+        let active = Activity::caption_at(
+            &self.options,
+            self.current.as_ref(),
+            &self.idle_activity,
+            now,
+            self.drag.is_none(),
+        );
+        let Some(active) = active else {
             if let Some(label) = &mut self.label {
-                label.hide();
+                self.backend.hide_overlay(label);
             }
             return;
         };
@@ -760,33 +867,64 @@ impl App {
                 self.contrast,
             );
         }
-        let Some(frame) = &self.caption else { return };
+        let Some(frame) = &self.caption else {
+            self.clear_caption();
+            return;
+        };
         if self.label.is_none() {
-            self.label = Layer::new("Sidestep activity").ok();
-            if let Some(layer) = &self.label {
-                capture::exclude(layer.window.0, self.options.hide_during_capture);
-            }
+            self.label = self.backend.create_overlay(tr("Sidestep activity")).ok();
         }
         let Some(layer) = &mut self.label else { return };
         let w = frame.width.min(area.right - area.left);
         let h = frame.height.min(area.bottom - area.top);
         let (origin, _) = area.caption(at, side, w, h);
-        let _ = layer.draw(frame, origin, w, h, false, 255);
+        let _ = self.backend.draw_overlay(
+            layer,
+            OverlayImage {
+                width: frame.width,
+                height: frame.height,
+                bgra: &frame.pixels,
+            },
+            OverlayRect {
+                x: origin.x,
+                y: origin.y,
+                width: w,
+                height: h,
+            },
+            false,
+            255,
+        );
+    }
+
+    fn visibility(&self) -> Visibility {
+        resolve_visibility(
+            self.visible,
+            self.capturing,
+            self.fullscreen,
+            self.app_rule_hidden,
+        )
     }
 
     fn tick(&mut self) -> Result<(), String> {
-        self.tick_with_snapshot(fullscreen::snapshot)
+        self.tick_with_backend(Win32Backend::foreground)
     }
     #[cfg(test)]
     fn tick_with(&mut self, foreground_fullscreen: impl FnOnce() -> bool) -> Result<(), String> {
-        self.tick_with_snapshot(|_, _| fullscreen::Snapshot {
+        self.tick_with_snapshot(|_, _| Foreground {
             fullscreen: foreground_fullscreen(),
             executable: None,
         })
     }
+    #[cfg(test)]
     fn tick_with_snapshot(
         &mut self,
-        sample: impl FnOnce(bool, bool) -> fullscreen::Snapshot,
+        sample: impl FnOnce(bool, bool) -> Foreground,
+    ) -> Result<(), String> {
+        self.tick_with_backend(|_, fullscreen, executable| sample(fullscreen, executable))
+    }
+    fn tick_with_backend(
+        &mut self,
+        sample: impl FnOnce(&Win32Backend, bool, bool) -> Foreground,
     ) -> Result<(), String> {
         let now = self.time();
         let dt = now.saturating_sub(self.last).max(1) as f64 / 1000.;
@@ -797,9 +935,10 @@ impl App {
         self.activity(now);
         let was_capturing = self.capturing;
         let was_suppressed = was_capturing || self.fullscreen || self.app_rule_hidden;
-        self.capturing = self
-            .capture
-            .active(now, self.visible && self.options.hide_during_capture);
+        self.capturing = self.visible
+            && self
+                .backend
+                .capture_active(now, self.options.hide_during_capture);
         // Returning from a selector can put a fullscreen game back in front.
         if was_capturing && !self.capturing {
             self.next_fullscreen = 0;
@@ -807,7 +946,8 @@ impl App {
         if !self.options.auto_hide {
             self.fullscreen = false;
         }
-        let have_rules = !self.options.app_hide_rules.is_empty();
+        let rules = self.options.active_rules();
+        let have_rules = !rules.is_empty();
         if !have_rules {
             self.app_rule_hidden = false;
         }
@@ -816,13 +956,11 @@ impl App {
             && now >= self.next_fullscreen
             && (self.options.auto_hide || have_rules);
         if check_foreground {
-            self.next_fullscreen = now + 400;
-            let snapshot = sample(self.options.auto_hide, have_rules);
+            self.next_fullscreen = now.saturating_add(400);
+            let snapshot = sample(&self.backend, self.options.auto_hide, have_rules);
             self.fullscreen = self.options.auto_hide && snapshot.fullscreen;
-            self.app_rule_hidden = crate::app_rules::hides_foreground(
-                snapshot.executable.as_deref(),
-                &self.options.app_hide_rules,
-            );
+            self.app_rule_hidden =
+                crate::app_rules::hides_foreground(snapshot.executable.as_deref(), rules);
         }
         let suppressed = self.capturing || self.fullscreen || self.app_rule_hidden;
         if suppressed != was_suppressed {
@@ -833,26 +971,22 @@ impl App {
                 self.finish_resize();
             }
         }
-        let draw = crate::app_rules::resolve_visibility(
-            self.visible,
-            self.fullscreen,
-            self.capturing,
-            self.app_rule_hidden,
-        );
+        let draw = self.visibility().draws();
+        self.update_tray_status(now, false);
         // Suspend the Settings preview as well when another app takes
         // fullscreen. Saves, activity expiry and foreground checks still run.
         if !draw && (suppressed || !self.panel.as_ref().is_some_and(Dashboard::is_open)) {
             let next = self
                 .current
                 .as_ref()
-                .map(|a| a.until + 1)
+                .map(|a| a.until.saturating_add(1))
                 .into_iter()
                 .chain(self.save.due)
                 .chain(
                     ((self.fullscreen || self.app_rule_hidden) && !self.capturing)
                         .then_some(self.next_fullscreen),
                 )
-                .chain(self.capturing.then_some(now + 100))
+                .chain(self.capturing.then_some(now.saturating_add(100)))
                 .min();
             self.set_interval(next.map_or(0, |deadline| {
                 deadline.saturating_sub(now).clamp(15, 300000) as u32
@@ -889,11 +1023,13 @@ impl App {
         if self.was_modifier != modifier {
             self.was_modifier = modifier;
             if !modifier {
-                self.pause_until = self.pause_until.max(now + 130);
+                self.pause_until = self.pause_until.max(now.saturating_add(130));
             }
         }
-        self.pet
-            .interactive(pointer.is_some() && (modifier || self.drag.is_some()));
+        self.backend.set_interactive(
+            &mut self.pet,
+            pointer.is_some() && (modifier || self.drag.is_some()),
+        );
         let p = &self.options.primary;
         let selected = &mut self.position;
         let side = selected.side;
@@ -904,7 +1040,7 @@ impl App {
                 selected.motion.step(
                     dt,
                     cursor.x as f64,
-                    (cursor.y - selected.y) as f64,
+                    f64::from(cursor.y) - f64::from(selected.y),
                     side as f64 * self.book.half_width,
                     side as f64 * self.book.half_height,
                     p.space as f64 * selected.area.scale,
@@ -945,11 +1081,19 @@ impl App {
             x: center.x - draw_side / 2,
             y: center.y - draw_side / 2,
         };
-        self.pet.draw(
-            frame,
-            at,
-            draw_side,
-            draw_side,
+        self.backend.draw_overlay(
+            &mut self.pet,
+            OverlayImage {
+                width: frame.width,
+                height: frame.height,
+                bgra: &frame.pixels,
+            },
+            OverlayRect {
+                x: at.x,
+                y: at.y,
+                width: draw_side,
+                height: draw_side,
+            },
             self.book.pixel_art,
             accessibility::opacity_alpha(self.options.pet_opacity),
         )?;
@@ -957,7 +1101,7 @@ impl App {
             && self.options.show_activity
             && self.contrast.is_none()
             && self.drag.is_none()
-            && self.current.as_ref().is_some_and(|a| now < a.label_until))
+            && self.bubble_at(now).is_some())
         .then(|| frame.sprite_color())
         .flatten();
         self.draw_caption(at, now, sprite_color);
@@ -966,11 +1110,22 @@ impl App {
 }
 
 impl App {
+    fn hook_path(&self, agent: &str) -> Result<PathBuf, String> {
+        if cfg!(test) {
+            return hooks::client_path(agent, &self.root.join("Test Clients"), "");
+        }
+        hooks::default_path(agent)
+    }
     fn read_links(&mut self) {
         if let Ok(exe) = env::current_exe() {
-            for (link, agent) in self.links.iter_mut().zip(AGENTS) {
-                *link = hooks::default_path(agent).is_ok_and(|p| hooks::connected(agent, &p, &exe));
+            for (i, agent) in AGENTS.iter().take(self.links.len()).enumerate() {
+                self.links[i] = self
+                    .hook_path(agent)
+                    .is_ok_and(|p| hooks::connected(agent, &p, &exe));
             }
+            self.codex_details = self
+                .hook_path("codex")
+                .is_ok_and(|path| hooks::codex_details(&path, &exe));
         }
         self.sync();
     }
@@ -980,20 +1135,32 @@ impl App {
         };
         let agent = AGENTS[index];
         let name = activity::agent(agent);
-        let path = hooks::default_path(agent)?;
+        let path = self.hook_path(agent)?;
         let exe = env::current_exe().map_err(|e| e.to_string())?;
         let mut prompt = if linked {
-            format!(
-                "Remove Sidestep’s notification hooks from {name}? Other settings will be kept."
+            i18n::format(
+                "Remove Sidestep’s notification hooks from {name}? Other settings will be kept.",
+                &[("name", &name)],
             )
         } else {
-            format!("Let {name} send activity signals to Sidestep?\r\n\r\nThis adds local command hooks. Only fixed status codes are sent to the pet. Prompts, tool arguments and files are ignored.")
+            i18n::format("Let {name} send activity signals to Sidestep?\r\n\r\nThis adds local command hooks. Only fixed status codes are sent to the pet. Prompts, tool arguments and files are ignored.", &[("name", &name)])
         };
-        prompt.push_str(&format!("\r\n\r\nSettings file\r\n{}\r\n\r\nAn existing file is backed up beside the original before changes.",path.display()));
+        prompt.push_str("\r\n\r\n");
+        prompt.push_str(&i18n::format("Settings file\r\n{path}\r\n\r\nAn existing file is backed up beside the original before changes.", &[("path", &path.to_string_lossy())]));
         if !linked && agent == "codex" {
-            prompt.push_str("\r\n\r\nReview the new hooks in Codex Settings › Hooks or /hooks before they can run.");
+            prompt.push_str("\r\n\r\n");
+            prompt.push_str(tr(
+                "Review the new hooks in Codex Settings › Hooks or /hooks before they can run.",
+            ));
         }
-        let title = format!("{} {name}", if linked { "Disconnect" } else { "Connect" });
+        let title = i18n::format(
+            if linked {
+                "Disconnect {name}"
+            } else {
+                "Connect {name}"
+            },
+            &[("name", &name)],
+        );
         let owner = self.owner();
         self.dialog(
             move || dialogs::confirm(owner, &title, &prompt),
@@ -1010,11 +1177,17 @@ impl App {
                 }
                 app.read_links();
                 let result = if linked {
-                    format!("Removed Sidestep hooks. Restart {name} to reload settings.")
+                    i18n::format(
+                        "Removed Sidestep hooks. Restart {name} to reload settings.",
+                        &[("name", &name)],
+                    )
                 } else if agent == "codex" {
-                    "Review the new hooks in Codex Settings › Hooks or /hooks.".into()
+                    tr("Review the new hooks in Codex Settings › Hooks or /hooks.").into()
                 } else {
-                    format!("Hooks added. Reopen {name} to load the changes.")
+                    i18n::format(
+                        "Hooks added. Reopen {name} to load the changes.",
+                        &[("name", &name)],
+                    )
                 };
                 app.notify(&result, false);
             },
@@ -1028,12 +1201,36 @@ impl App {
                 dialogs::message(
                     owner,
                     "Could not update the connection",
-                    &error,
+                    tr(&error),
                     MB_OK | MB_ICONWARNING,
                 )
             },
             |app, _| app.read_links(),
         );
+    }
+    fn add_codex_details(&mut self) -> Result<(), String> {
+        let path = self.hook_path("codex")?;
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let owner = self.owner();
+        self.dialog(
+            move || dialogs::confirm(
+                owner,
+                "Add detailed Codex reactions",
+                tr("Add activity hooks for model requests and tools? Existing hooks stay in place. Sidestep sends only fixed activity labels."),
+            ),
+            move |app, yes| {
+                if yes {
+                    match hooks::change_codex_details(&path, &exe, true) {
+                        Ok(()) => {
+                            app.read_links();
+                            app.notify(tr("Review the new hooks in Codex Settings › Hooks or /hooks."), false);
+                        }
+                        Err(error) => app.hook_error(error),
+                    }
+                }
+            },
+        );
+        Ok(())
     }
     fn read_startup(&mut self) {
         self.run_at_startup = self
@@ -1059,13 +1256,26 @@ impl App {
             }
             ToggleCapture => {
                 self.options.hide_during_capture = !self.options.hide_during_capture;
-                for layer in std::iter::once(&self.pet).chain(self.label.iter()) {
-                    capture::exclude(layer.window.0, self.options.hide_during_capture);
+                if !self.options.hide_during_capture {
+                    self.backend.capture_active(0, false);
                 }
                 self.changed();
             }
             ToggleBatterySaver => {
                 self.options.battery_saver = !self.options.battery_saver;
+                self.changed();
+            }
+            ToggleAppRules => {
+                self.options.app_rules_enabled = !self.options.app_rules_enabled;
+                self.next_fullscreen = 0;
+                self.changed();
+            }
+            CycleWorkTimeout => {
+                self.options.cycle_work_timeout();
+                self.changed();
+            }
+            CycleSummonPause => {
+                self.options.cycle_summon_pause();
                 self.changed();
             }
             ToggleReducedMotion => {
@@ -1086,7 +1296,7 @@ impl App {
             }
             AddAppRule => {
                 if self.options.app_hide_rules.len() >= crate::app_rules::MAX_RULES {
-                    self.notify("Sidestep can store up to 64 app rules.", true);
+                    self.notify(tr("Sidestep can store up to 64 app rules."), true);
                     return;
                 }
                 let owner = self.owner();
@@ -1095,7 +1305,7 @@ impl App {
                     |app, selected| {
                         let Some(name) = selected else { return };
                         if crate::app_rules::normalize_executable(&name).is_none() {
-                            app.notify("Choose a Windows executable to add an app rule.", true);
+                            app.notify(tr("Choose a Windows executable to add an app rule."), true);
                             return;
                         }
                         if app.options.app_hide_rules.len() < crate::app_rules::MAX_RULES
@@ -1116,7 +1326,7 @@ impl App {
                 self.next_fullscreen = 0;
                 self.changed();
             }
-            SetHotkey(index, binding) => match self.hotkeys.set(index, &binding) {
+            SetHotkey(index, binding) => match self.backend.set_hotkey(index, &binding) {
                 Ok(()) => {
                     if index == 0 {
                         self.options.toggle_hotkey = binding;
@@ -1127,7 +1337,7 @@ impl App {
                 }
                 Err(message) => {
                     self.sync();
-                    self.notify(message, true);
+                    self.notify(tr(message), true);
                 }
             },
             ToggleStartup => {
@@ -1139,7 +1349,7 @@ impl App {
                 self.read_startup();
                 self.sync();
                 if let Err(message) = result {
-                    self.notify(message, true);
+                    self.notify(tr(message), true);
                 }
             }
             ToggleDodge => {
@@ -1155,6 +1365,7 @@ impl App {
             SetActivityStyle { labels, bubbles } => {
                 self.options.show_activity = labels;
                 self.options.speech_bubbles = bubbles;
+                self.track_bubble_expiry();
                 self.clear_caption();
                 self.changed();
             }
@@ -1200,6 +1411,40 @@ impl App {
                 self.apply_accessibility();
                 self.changed();
             }
+            Language(name) => {
+                self.options.language = name.into();
+                set_language(name);
+                self.board.relabel();
+                self.idle_activity = Activity::idle();
+                self.current = self.board.latest(self.time()).cloned();
+                self.track_bubble_expiry();
+                self.clear_caption();
+                self.update_tray_status(self.time(), true);
+                self.changed();
+            }
+            SetCustomColor(field, input) => {
+                if self.options.custom_colors.set(field, &input) {
+                    self.changed();
+                }
+            }
+            ResetColors => {
+                self.options.custom_colors = Default::default();
+                self.changed();
+            }
+            SetBubbleDuration(mode) => {
+                self.options.bubble_duration = mode;
+                self.track_bubble_expiry();
+                self.clear_caption();
+                self.changed();
+            }
+            AddCodexDetails => {
+                if let Err(e) = self.add_codex_details() {
+                    self.hook_error(e);
+                }
+            }
+            CheckUpdates => self.command(Command::Check, POINT::default()),
+            DownloadUpdate => self.command(Command::Download, POINT::default()),
+            ToggleAutoUpdate => self.command(Command::Auto, POINT::default()),
             Select(id) => self.select(id),
             Refresh => self.refresh(),
             BrowseFile => {
@@ -1214,10 +1459,10 @@ impl App {
                 );
             }
             ImportMenu(x, y) => {
-                let theme = self.options.theme.clone();
+                let colors = self.ui_palette();
                 let owner = self.owner();
                 self.dialog(
-                    move || menu::import(x, y, &theme),
+                    move || menu::import(x, y, colors),
                     move |app, choice| match choice {
                         Command::File => app.action(BrowseFile),
                         Command::Folder => app.dialog(
@@ -1238,9 +1483,9 @@ impl App {
                 );
             }
             PetMenu(id, x, y) => {
-                let theme = self.options.theme.clone();
+                let colors = self.ui_palette();
                 self.dialog(
-                    move || menu::remove(x, y, &theme),
+                    move || menu::remove(x, y, colors),
                     move |app, selected| {
                         if selected {
                             app.confirm_remove(id);
@@ -1251,7 +1496,7 @@ impl App {
             Import(path) => self.import(&path),
             Petdex => {
                 if !dialogs::petdex(self.owner()) {
-                    self.notify("Open petdex.dev in your browser to browse pets.", true);
+                    self.notify(tr("Open petdex.dev in your browser to browse pets."), true);
                 }
             }
             ReadLinks => self.read_links(),
@@ -1262,9 +1507,9 @@ impl App {
             }
             CopyEndpoint => {
                 if dialogs::copy(self.owner(), &feed::endpoint(self.options.local_api_port)) {
-                    self.notify("Copied the local API address.", false);
+                    self.notify(tr("Copied the local API address."), false);
                 } else {
-                    self.notify("Clipboard unavailable. Please try again.", true);
+                    self.notify(tr("Clipboard unavailable. Please try again."), true);
                 }
             }
             Signal(state) => self.signal("preview", state),
@@ -1274,8 +1519,10 @@ impl App {
                 self.dialog(
                     move || dialogs::show_other(owner, &url),
                     |app, copied| match copied {
-                        Some(true) => app.notify("Copied the local status command.", false),
-                        Some(false) => app.notify("Clipboard unavailable. Please try again.", true),
+                        Some(true) => app.notify(tr("Copied the local status command."), false),
+                        Some(false) => {
+                            app.notify(tr("Clipboard unavailable. Please try again."), true)
+                        }
                         None => {}
                     },
                 );
@@ -1335,9 +1582,12 @@ impl App {
         } else {
             "Sidestep will verify Setup from GitHub and close. Setup will download and verify the app, install it and restart Sidestep. If you cancel Setup, reopen Sidestep from Start."
         };
-        let message = format!("Update to Sidestep {version} and restart?\r\n\r\n{action}");
+        let message = i18n::format(
+            "Update to Sidestep {version} and restart?\r\n\r\n{action}",
+            &[("version", &version), ("action", tr(action))],
+        );
         self.dialog(
-            move || confirm(owner, "Update Sidestep", &message),
+            move || confirm(owner, tr("Update Sidestep"), &message),
             move |app, yes| {
                 if yes {
                     app.installing = true;
@@ -1359,9 +1609,9 @@ impl App {
             }
             self.flush();
             if self.save.due.is_some() {
-                "Could not save settings. Update postponed."
+                tr("Could not save settings. Update postponed.").to_owned()
             } else if let Err(error) = crate::apply::start(&package) {
-                error
+                tr(error).to_owned()
             } else {
                 self.quit();
                 return;
@@ -1370,8 +1620,7 @@ impl App {
             return;
         } else {
             self.updates.status()
-        }
-        .to_owned();
+        };
         self.installing = false;
         self.updates.install_failed(&error);
         let owner = self.owner();
@@ -1380,7 +1629,7 @@ impl App {
                 dialogs::message(
                     owner,
                     "Sidestep update stopped",
-                    &error,
+                    tr(&error),
                     MB_OK | MB_ICONWARNING,
                 )
             },
@@ -1397,7 +1646,7 @@ impl App {
             Notice::Grab(p) => self.grab(p),
             Notice::Drop(p) => self.release(p),
             Notice::Power => {
-                let unplugged = battery::unplugged();
+                let unplugged = self.backend.on_battery();
                 if self.unplugged != unplugged {
                     self.unplugged = unplugged;
                     self.wake();
@@ -1406,22 +1655,18 @@ impl App {
             Notice::Display => {
                 self.next_fullscreen = 0;
                 self.refresh_accessibility();
-                if self.drag.is_none() {
-                    self.anchor();
-                    self.finish_resize();
-                    self.sync();
-                    self.wake();
-                }
+                // A drag renders at the pointer, independent of the saved
+                // home. Recompute home too in case the drag is cancelled.
+                self.anchor();
+                self.finish_resize();
+                self.sync();
+                self.wake();
             }
             Notice::Feed => self.drain_feed(),
             Notice::Petdex => self.finish_pet_download(),
             Notice::Update => {
                 if self.updates.poll() && !self.installing {
-                    menu::update_completed(
-                        &self.updates.title(),
-                        self.updates.status(),
-                        self.updates.action(),
-                    );
+                    self.sync();
                 }
             }
             Notice::Dashboard => self.drain_panel(),
@@ -1430,10 +1675,21 @@ impl App {
                 if self.installing && !self.updates.busy() {
                     return Ok(());
                 }
-                let popup = menu::tray(at, &self.options, self.visible, &self.updates, from_pet);
+                let pet = self
+                    .library
+                    .entry(&self.options.primary.pet)
+                    .map_or("Pip", |entry| entry.name.as_str());
+                let popup = menu::tray(
+                    at,
+                    &self.options,
+                    self.visible,
+                    pet,
+                    self.ui_palette(),
+                    from_pet,
+                );
                 self.dialog(popup, move |app, cmd| app.command(cmd, at));
             }
-            Notice::Taskbar => self.tray.add(),
+            Notice::Taskbar => self.backend.refresh_tray(),
             Notice::Quit => self.quit(),
             Notice::Flush => self.flush(),
         }
@@ -1461,6 +1717,14 @@ impl App {
     }
 }
 
+fn set_language(preference: &str) {
+    use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut locale = [0; 85];
+    let len = unsafe { GetUserDefaultLocaleName(locale.as_mut_ptr(), locale.len() as i32) };
+    let system = String::from_utf16_lossy(&locale[..len.saturating_sub(1).max(0) as usize]);
+    sidestep_core::i18n::set_language(preference, &system);
+}
+
 fn next_accessibility_mode(current: &str) -> &'static str {
     match current.to_ascii_lowercase().as_str() {
         "system" => "On",
@@ -1472,7 +1736,7 @@ impl Drop for App {
     fn drop(&mut self) {
         self.receiver.timer(0);
         if self.save.due.is_some() {
-            let _ = self.options.save(&self.root);
+            let _ = self.save.flush(&self.options, &self.root, self.time());
         }
     }
 }

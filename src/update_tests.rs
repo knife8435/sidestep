@@ -193,6 +193,35 @@ fn github_cached_offer_checks_name_digest_and_size() {
 }
 
 #[test]
+fn custom_asset_query_stays_in_memory_only() {
+    let fixture = Fixture::new();
+    let source = Endpoint::parse("https://updates.example.com/feed").unwrap();
+    let mut data = json!({
+        "version": next_version(),
+        "assets": {"rust": {
+            "url": "https://updates.example.com/app.exe",
+            "sha256": "a".repeat(64),
+            "size": 1250000
+        }}
+    });
+    let save = |value: &Value| {
+        let release = Release::from_value(&source, value, true).unwrap().unwrap();
+        Release::remember(&fixture.0, "check", Some(&release)).unwrap();
+        release
+    };
+    save(&data);
+    let path = fixture.0.join("updates/offer.json");
+    assert!(path.is_file());
+    data["assets"]["rust"]["url"] = json!("https://updates.example.com/app.exe?opaque=test");
+    let live = save(&data);
+    assert_eq!(live.asset.path, "/app.exe?opaque=test");
+    assert!(!path.exists());
+    data["check"] = json!("check");
+    fs::write(&path, data.to_string()).unwrap();
+    assert!(Release::restore(&source, &fixture.0, "check", true).is_none());
+}
+
+#[test]
 fn setup_requires_both_matching_assets() {
     let source = Endpoint::parse(GITHUB_FEED).unwrap();
     let parse = |data: &Value| Release::parse(&source, data.to_string().as_bytes(), false);
@@ -364,6 +393,49 @@ fn confirmation_rejects_changed_release_offline_and_corrupt_downloads() {
                 .count(),
             0
         );
+    }
+}
+
+#[test]
+fn version_order_is_numeric_and_malformed_refresh_cannot_start_download() {
+    assert_eq!(version("1.1.0"), version("1.1.0.0"));
+    for (old, new) in [
+        ("1.9.99.65535", "1.10.0"),
+        ("1.1.0.9", "1.1.0.10"),
+        ("1.1.0.65535", "1.1.1"),
+    ] {
+        assert!(version(old).unwrap() < version(new).unwrap());
+    }
+    for bad in [
+        "1..0",
+        "1.1.0.",
+        "+1.1.0",
+        "1.1.0.65536",
+        "1.01.2",
+        "1.1.0\n",
+    ] {
+        assert_eq!(version(bad), None);
+    }
+    for portable in [true, false] {
+        let dir = Fixture::new();
+        let (mut updater, _, _) = mock_github(&dir.0, portable);
+        for bytes in [
+            b"{".to_vec(),
+            b"null".to_vec(),
+            vec![b' '; MANIFEST_LIMIT + 1],
+        ] {
+            updater.confirm_with(
+                &next_version(),
+                move |_, data| {
+                    *data = bytes;
+                    Ok(())
+                },
+                |_, _| panic!("invalid response reached the download step"),
+            );
+            wait(&mut updater, INVALID);
+            assert!(updater.take_verified().is_none());
+            assert!(!dir.0.join("updates").join(next_version()).exists());
+        }
     }
 }
 

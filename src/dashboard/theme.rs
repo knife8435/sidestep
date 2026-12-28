@@ -1,3 +1,4 @@
+use sidestep_core::colors::{luminance, mix, readable, CustomColors, ThemeColors};
 use std::ptr::null_mut;
 
 use windows_sys::core::w;
@@ -97,6 +98,73 @@ impl Palette {
             close_hover: c.background,
             border: c.text,
             focus: c.text,
+        }
+    }
+
+    pub fn resolve(
+        mode: &str,
+        dark: bool,
+        custom: &CustomColors,
+        sprite: Option<u32>,
+        contrast: Option<crate::accessibility::ContrastColors>,
+    ) -> Self {
+        if contrast.is_some() {
+            return Self::with_contrast(dark, contrast);
+        }
+        let theme = ThemeColors::resolve(mode, dark, custom, sprite, None);
+        let ThemeColors {
+            accent,
+            background,
+            panel,
+            border,
+            text,
+        } = theme;
+        let tint = |amount| {
+            let color = mix(panel, accent, amount);
+            if sidestep_core::colors::contrast(text, color) >= 4.5
+                && sidestep_core::colors::contrast(accent, color) >= 4.5
+            {
+                color
+            } else {
+                panel
+            }
+        };
+        let mint = tint(12);
+        let hover = tint(8);
+        let close_hover = tint(10);
+        let surfaces = [background, panel, mint, hover, close_hover];
+        let foreground = |color| {
+            let candidate = readable(color, &surfaces, 4.5);
+            if surfaces
+                .iter()
+                .all(|&s| sidestep_core::colors::contrast(candidate, s) >= 4.5)
+            {
+                candidate
+            } else {
+                text
+            }
+        };
+        let dark = luminance(background) < 0.19;
+        Self {
+            dark,
+            paper: background,
+            card: panel,
+            text,
+            muted: foreground(mix(text, background, 30)),
+            line: border,
+            green: accent,
+            press: foreground(mix(accent, text, 20)),
+            mint,
+            soft: panel,
+            edge: accent,
+            red: foreground(if dark { 0xfff5a8a1 } else { 0xff9d3935 }),
+            pale: foreground(mix(text, background, 36)),
+            on_green: readable(background, &[accent], 4.5),
+            track: readable(border, &[background, panel], 3.),
+            hover,
+            close_hover,
+            border,
+            focus: accent,
         }
     }
 

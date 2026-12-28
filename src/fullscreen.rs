@@ -1,5 +1,6 @@
 //! Sample the foreground window on the app's existing timer. The client
 //! rectangle excludes the invisible resize borders of maximized windows.
+pub(crate) use sidestep_core::platform::Foreground as Snapshot;
 use windows_sys::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
@@ -28,12 +29,6 @@ fn desktop(class: &[u16]) -> bool {
     ]
     .iter()
     .any(|name| name.encode_utf16().eq(class.iter().copied()))
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Snapshot {
-    pub fullscreen: bool,
-    pub executable: Option<String>,
 }
 
 /// Use the same foreground window for fullscreen and executable rules.
@@ -69,7 +64,7 @@ pub(crate) fn snapshot(check_fullscreen: bool, check_executable: bool) -> Snapsh
     }
 }
 
-fn window_covers_monitor(window: windows_sys::Win32::Foundation::HWND) -> bool {
+pub(crate) fn window_covers_monitor(window: windows_sys::Win32::Foundation::HWND) -> bool {
     unsafe {
         let mut info = WINDOWINFO {
             cbSize: size_of::<WINDOWINFO>() as u32,
@@ -87,7 +82,7 @@ fn window_covers_monitor(window: windows_sys::Win32::Foundation::HWND) -> bool {
     }
 }
 
-fn executable_name(pid: u32) -> Option<String> {
+pub(crate) fn executable_name(pid: u32) -> Option<String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,

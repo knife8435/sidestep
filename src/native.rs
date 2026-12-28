@@ -24,6 +24,10 @@ use windows_sys::{
     },
 };
 
+// Synthetic receivers must never claim a signal intended for the user's pet.
+#[cfg(test)]
+const TITLE: &str = "Sidestep.Rust.Tests.v1";
+#[cfg(not(test))]
 const TITLE: &str = "Sidestep.Rust.Desktop.v1";
 pub(crate) const SIGNAL: u32 = WM_APP + 721;
 const OPEN: u32 = SIGNAL + 1;

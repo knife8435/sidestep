@@ -130,7 +130,7 @@ fn embedded_pip() {
                 .0
                 .iter()
                 .all(|p| p[..3].iter().all(|c| *c <= p[3])));
-            assert_eq!(clip.ends[index], (index as u64 + 1) * delay);
+            assert_eq!(clip.cadence.boundaries()[index], (index as u64 + 1) * delay);
             assert!(std::ptr::eq(frame, book.at(key, index as u64 * delay)));
         }
     }
@@ -182,7 +182,7 @@ fn animation_native_timing_and_composition() {
         let path = temp.write(file, bytes);
         let book = read(&path).unwrap();
         let clip = &book.clips["idle"];
-        assert_eq!(clip.ends, [70, 200, 430, 830]);
+        assert_eq!(clip.cadence.boundaries(), [70, 200, 430, 830]);
         assert_eq!(book.format, "Animation");
         for key in [
             "flee",
@@ -244,8 +244,16 @@ fn animation_native_timing_and_composition() {
             }
         }
         let (entry, smooth) = library.import(&path, 120).unwrap();
-        assert_eq!(smooth.clips["idle"].ends, clip.ends);
-        assert_eq!(entry.open(32, true).unwrap().clips["idle"].ends, clip.ends);
+        assert_eq!(
+            smooth.clips["idle"].cadence.boundaries(),
+            clip.cadence.boundaries()
+        );
+        assert_eq!(
+            entry.open(32, true).unwrap().clips["idle"]
+                .cadence
+                .boundaries(),
+            clip.cadence.boundaries()
+        );
         assert_eq!(entry.thumbnail().unwrap().height, 68);
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
@@ -300,9 +308,9 @@ fn nested_zip_restricts_copy_and_preserves_files() {
     assert_eq!(book.clips.len(), 9);
     assert_eq!(library.pets[1].id, entry.id);
     let saved = entry.path.as_ref().unwrap();
-    let zip = archive::Zip::open(fs::File::open(saved).unwrap()).unwrap();
+    let zip = zip::ZipArchive::new(fs::File::open(saved).unwrap()).unwrap();
     assert_eq!(
-        zip.names().collect::<Vec<_>>(),
+        zip.file_names().collect::<Vec<_>>(),
         ["images/spritesheet.png", "pet.json"]
     );
     drop(zip);
@@ -355,9 +363,12 @@ fn codepets_alias_priority_and_mirrored_run() {
     assert_eq!(entry.source, "CodePets");
     assert_eq!(book.name, "Tiny test");
     assert_eq!(book.format, "CodePets");
-    assert_eq!(book.select("idle").ends, [200, 400, 600]);
-    assert_eq!(book.select("working").ends, [83, 166, 249, 332]);
-    assert_eq!(book.select("waiting").ends, [90, 180, 270]);
+    assert_eq!(book.select("idle").cadence.boundaries(), [200, 400, 600]);
+    assert_eq!(
+        book.select("working").cadence.boundaries(),
+        [83, 166, 249, 332]
+    );
+    assert_eq!(book.select("waiting").cadence.boundaries(), [90, 180, 270]);
     assert_eq!(book.select("idle").id, book.select("unknown").id);
     assert_eq!(book.select("delegating").id, book.select("working").id);
     color(book.at("working", 249), 0, 3, 0);
@@ -365,7 +376,7 @@ fn codepets_alias_priority_and_mirrored_run() {
     color(book.at("waiting", 0), 1, 0, 0);
     color(book.at("thinking", 0), 2, 0, 0);
     color(book.at("failed", 0), 3, 3, 0);
-    assert_eq!(book.select("right").ends, [33, 66]);
+    assert_eq!(book.select("right").cadence.boundaries(), [33, 66]);
     for ms in [0, 33] {
         for x in 0..64 {
             assert_eq!(
@@ -452,12 +463,21 @@ fn natural_order_and_mixed_states() {
     let mut library = temp.library();
     let (entry, book) = library.import(&path, 48).unwrap();
     assert_eq!(book.clips.len(), 10);
-    assert_eq!(book.select("working").ends, [61, 122]);
-    assert_eq!(book.select("idle").ends, [200, 400]);
-    assert_eq!(book.select("interrupted").ends, [111, 222]);
-    assert_eq!(book.select("done").ends, [100, 200, 300, 400]);
-    assert_eq!(book.select("thinking").ends, [70, 200, 430, 830]);
-    assert_eq!(book.select("left").ends, [70, 200, 430, 830]);
+    assert_eq!(book.select("working").cadence.boundaries(), [61, 122]);
+    assert_eq!(book.select("idle").cadence.boundaries(), [200, 400]);
+    assert_eq!(book.select("interrupted").cadence.boundaries(), [111, 222]);
+    assert_eq!(
+        book.select("done").cadence.boundaries(),
+        [100, 200, 300, 400]
+    );
+    assert_eq!(
+        book.select("thinking").cadence.boundaries(),
+        [70, 200, 430, 830]
+    );
+    assert_eq!(
+        book.select("left").cadence.boundaries(),
+        [70, 200, 430, 830]
+    );
     color(book.at("idle", 0), 0, 0, 2);
     color(book.at("idle", 200), 0, 0, 10);
     color(book.at("flee", 0), 0, 0, 10);
@@ -465,9 +485,9 @@ fn natural_order_and_mixed_states() {
     assert_eq!(book.select("needs_approval").id, book.select("waiting").id);
     assert_eq!(book.select("error").id, book.select("failed").id);
     assert_eq!(entry.open(48, false).unwrap().clips.len(), 10);
-    let copy = archive::Zip::open(fs::File::open(entry.path.as_ref().unwrap()).unwrap()).unwrap();
+    let copy = zip::ZipArchive::new(fs::File::open(entry.path.as_ref().unwrap()).unwrap()).unwrap();
     assert_eq!(
-        copy.names().collect::<Vec<_>>(),
+        copy.file_names().collect::<Vec<_>>(),
         [
             "a.png",
             "b.png",

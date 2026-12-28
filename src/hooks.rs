@@ -35,12 +35,19 @@ const TOO_LARGE: &str = "This settings file is too large for Sidestep to edit sa
 const CHANGED: &str = "Another app changed these settings. Try again after it finishes saving.";
 const BAD_PATH: &str = "Choose a local absolute Windows path for the connection.";
 const LINK: &str = "Sidestep cannot change settings through a symbolic link or junction.";
+const CODEX_DETAIL: &str = "--codex-event";
 
 #[derive(Copy, Clone, PartialEq)]
 enum Mode {
     Inspect,
     Connect,
     Disconnect,
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum Scope {
+    Connection,
+    CodexDetails,
 }
 
 fn validate(agent: &str) -> Result<()> {
@@ -68,7 +75,7 @@ fn local(path: &Path) -> Result<PathBuf> {
     std::path::absolute(text).map_err(io_err)
 }
 
-fn client_path(agent: &str, home: &Path, setting: &str) -> Result<PathBuf> {
+pub(crate) fn client_path(agent: &str, home: &Path, setting: &str) -> Result<PathBuf> {
     validate(agent)?;
     let path = if agent == "antigravity" {
         home.join(".gemini").join("config").join("hooks.json")
@@ -104,10 +111,22 @@ pub fn default_path(agent: &str) -> Result<PathBuf> {
 }
 
 pub fn connected(agent: &str, path: &Path, exe: &Path) -> bool {
-    apply(agent, path, exe, Mode::Inspect).unwrap_or(false)
+    apply(agent, path, exe, Mode::Inspect, Scope::Connection).unwrap_or(false)
 }
 
 pub fn change(agent: &str, path: &Path, exe: &Path, connect: bool) -> Result<()> {
+    set(agent, path, exe, connect, Scope::Connection)
+}
+
+pub fn codex_details(path: &Path, exe: &Path) -> bool {
+    apply("codex", path, exe, Mode::Inspect, Scope::CodexDetails).unwrap_or(false)
+}
+
+pub fn change_codex_details(path: &Path, exe: &Path, connect: bool) -> Result<()> {
+    set("codex", path, exe, connect, Scope::CodexDetails)
+}
+
+fn set(agent: &str, path: &Path, exe: &Path, connect: bool, scope: Scope) -> Result<()> {
     apply(
         agent,
         path,
@@ -117,6 +136,7 @@ pub fn change(agent: &str, path: &Path, exe: &Path, connect: bool) -> Result<()>
         } else {
             Mode::Disconnect
         },
+        scope,
     )
     .map(|_| ())
 }
@@ -148,7 +168,7 @@ fn executable(agent: &str, path: &Path) -> Result<String> {
     Ok(text.to_owned())
 }
 
-fn apply(agent: &str, path: &Path, exe: &Path, mode: Mode) -> Result<bool> {
+fn apply(agent: &str, path: &Path, exe: &Path, mode: Mode, scope: Scope) -> Result<bool> {
     static GATE: Mutex<()> = Mutex::new(());
     validate(agent)?;
     let path = local(path)?;
@@ -185,7 +205,7 @@ fn apply(agent: &str, path: &Path, exe: &Path, mode: Mode) -> Result<bool> {
         source = "{\r\n}\r\n";
     }
     let mut root = Node::parse(source)?;
-    let (connected, changed) = merge(&mut root, source, agent, &exe, mode)?;
+    let (connected, changed) = merge(&mut root, source, agent, &exe, mode, scope)?;
     if !changed || mode == Mode::Inspect {
         return Ok(connected);
     }
@@ -196,9 +216,22 @@ fn apply(agent: &str, path: &Path, exe: &Path, mode: Mode) -> Result<bool> {
 
     // Reparse and inspect the final document before touching the file.
     let mut check = Node::parse(&next)?;
-    let (installed, _) = merge(&mut check, &next, agent, &exe, Mode::Inspect)?;
+    let (installed, _) = merge(&mut check, &next, agent, &exe, Mode::Inspect, scope)?;
     if installed != (mode == Mode::Connect) {
         return Err(BAD_SHAPE.into());
+    }
+    if mode == Mode::Connect && scope == Scope::Connection && agent == "codex" {
+        let (details, _) = merge(
+            &mut check,
+            &next,
+            agent,
+            &exe,
+            Mode::Inspect,
+            Scope::CodexDetails,
+        )?;
+        if !details {
+            return Err(BAD_SHAPE.into());
+        }
     }
     replace(
         &path,
@@ -232,7 +265,11 @@ fn command(agent: &str, exe: &str, state: &str) -> String {
             // read the whole path as one command, even when it contains spaces.
             let path = exe.replace('\\', "/");
             let (drive, rest) = path.split_at(3);
-            format!(r#"{drive}"{rest}" --signal {agent} {state}"#)
+            if state == CODEX_DETAIL {
+                format!(r#"{drive}"{rest}" {CODEX_DETAIL}"#)
+            } else {
+                format!(r#"{drive}"{rest}" --signal {agent} {state}"#)
+            }
         }
         _ => format!("\"{exe}\" --signal {agent} {state}"),
     }
@@ -244,8 +281,9 @@ fn entry(agent: &str, exe: &str, state: &str) -> String {
     if agent == "claude" {
         hook.push_str(&format!(r#","args":["--signal","claude","{state}"]"#));
     }
-    // A one-shot codex exec can exit before an asynchronous Stop runs.
-    if agent != "antigravity" && !(agent == "codex" && state == "done") {
+    // Keep extra stages in order. A one-shot codex exec can also exit before
+    // an asynchronous Stop runs.
+    if agent != "antigravity" && !(agent == "codex" && matches!(state, "done" | CODEX_DETAIL)) {
         hook.push_str(r#","async":true"#);
     }
     hook.push_str(r#","timeout":3}"#);
@@ -286,6 +324,7 @@ fn owns(node: &Node, agent: &str, exe: &str, state: &str) -> bool {
             v.kind == b'"'
                 && (same_command(&v.text, &command(agent, exe, state))
                     || (agent == "codex"
+                        && state != CODEX_DETAIL
                         && same_command(
                             &v.text,
                             &format!("\"{}\" --signal codex {state}", exe.replace('\\', "/")),
@@ -386,6 +425,7 @@ fn merge(
     agent: &str,
     exe: &str,
     mode: Mode,
+    scope: Scope,
 ) -> Result<(bool, bool)> {
     if root.kind != b'{' {
         return Err(BAD_SHAPE.into());
@@ -402,7 +442,17 @@ fn merge(
     let mut connected = true;
     let mut changed = false;
     let mut missing = Vec::new();
-    for &(event, state) in events(agent) {
+    let include_details =
+        agent == "codex" && (scope == Scope::CodexDetails || mode != Mode::Inspect);
+    let base = events(agent)
+        .iter()
+        .copied()
+        .filter(|_| scope == Scope::Connection);
+    let details = sidestep_core::codex::EVENTS
+        .into_iter()
+        .filter(|_| include_details)
+        .map(|event| (event, CODEX_DETAIL));
+    for (event, state) in base.chain(details) {
         let mut list = group.as_deref_mut().and_then(|v| v.field_mut(event));
         let (present, edited) = match list.as_deref_mut() {
             Some(value) => handlers(value, agent, exe, state, mode)?,

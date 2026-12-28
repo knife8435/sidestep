@@ -3,11 +3,16 @@
 
 use super::{
     controls::{
-        app_rule_row, Control::*, DesktopSection, Number, Page, Rect, Ui, APP_RULES_PER_PAGE, H,
-        MODIFIERS, SAMPLES, SCENE, SLIDERS, THEMES, W,
+        app_rule_row, Control::*, Edit, Number, Page, Rect, Ui, APP_RULES_PER_PAGE, CONTENT_W,
+        DODGE_SLIDERS, H, MODIFIERS, SAMPLES, SCENE, SIDEBAR, THEMES, W,
     },
     ink::{Ink, CENTER, LEFT, RIGHT, WRAP},
     theme::{accent, alpha},
+};
+
+use sidestep_core::{
+    colors::{hex, parse_hex, ThemeColors, FIELDS},
+    i18n::{self, tr},
 };
 
 impl Ui {
@@ -21,18 +26,24 @@ impl Ui {
             }
             return;
         }
-        ink.fill(c.paper, Rect(0, 0, W, H), 0);
+        ink.fill(c.paper, Rect(-SIDEBAR, 0, W, H), 0);
         self.header(ink);
-        self.paint_scene(ink);
-        self.library(ink);
-        ink.fill(0x0c1e3527, Rect(382, 78, 378, 404), 18);
-        let card = Rect(382, 76, 378, 404);
-        ink.fill(c.card, card, 18);
-        ink.outline(c.line, 1., card, 18);
+        if self.page != Page::Behavior {
+            self.paint_scene(ink);
+        }
         match self.page {
-            Page::Pet => self.pet_controls(ink),
-            Page::Agents => self.agent_controls(ink),
-            Page::Desktop => self.desktop_controls(ink),
+            Page::Pet => {
+                self.library(ink);
+                self.pet_controls(ink);
+            }
+            Page::Behavior => {
+                self.dodge_controls(ink);
+                self.desktop_behavior(ink);
+            }
+            Page::Rules => self.desktop_app_rules(ink),
+            Page::Harnesses => self.agent_controls(ink),
+            Page::Accessibility => self.desktop_accessibility(ink),
+            Page::System => self.system_controls(ink),
         }
         self.footer(ink);
         if self.editing.is_none() {
@@ -40,25 +51,29 @@ impl Ui {
                 ink.outline(c.focus, 1.8, r.inset(-2), 8);
             }
         }
-        ink.outline(c.border, 1., Rect(0, 0, W - 1, H - 1), 10);
+        ink.outline(c.border, 1., Rect(-SIDEBAR, 0, W - 1, H - 1), 0);
         if self.drop_over {
-            ink.fill(alpha(c.paper, 242), Rect(12, 12, W - 24, H - 24), 16);
-            ink.outline(c.green, 2., Rect(18, 18, W - 36, H - 36), 12);
+            ink.fill(
+                alpha(c.paper, 242),
+                Rect(12, 12, CONTENT_W - 24, H - 24),
+                16,
+            );
+            ink.outline(c.green, 2., Rect(18, 18, CONTENT_W - 36, H - 36), 12);
             ink.icon("plus", 392., 238., c.green, 2.);
             ink.text(
-                "Drop a pet pack here",
+                tr("Drop a pet pack here"),
                 23,
                 2,
                 c.text,
-                Rect(40, 268, W - 80, 36),
+                Rect(40, 268, CONTENT_W - 80, 36),
                 CENTER,
             );
             ink.text(
-                "Folder, ZIP, pet.json, pack.json, PNG, GIF or WebP",
+                tr("Folder, ZIP, pet.json, pack.json, PNG, GIF or WebP"),
                 15,
                 0,
                 c.muted,
-                Rect(40, 314, W - 80, 28),
+                Rect(40, 314, CONTENT_W - 80, 28),
                 CENTER,
             );
         }
@@ -66,30 +81,38 @@ impl Ui {
 
     fn header(&self, ink: &Ink) {
         let c = self.colors;
+        ink.fill(c.card, Rect(-SIDEBAR, 0, SIDEBAR, H), 0);
+        ink.fill(c.line, Rect(-1, 0, 1, H), 0);
         ink.mark();
-        ink.text("Sidestep", 22, 2, c.text, Rect(68, 12, 164, 39), LEFT);
-        ink.fill(c.soft, Rect(242, 13, 304, 38), 12);
-        for (page, name, icon, icon_dx, label_dx) in [
-            (Page::Pet, "Pet", "paw", 29, 45),
-            (Page::Agents, "Agents", "agents", 22, 38),
-            (Page::Desktop, "Desktop", "desktop", 21, 37),
-        ] {
-            let Some(Rect(x, _, w, _)) = self.area(Tab(page)) else {
+        ink.text(tr("Sidestep"), 15, 2, c.text, Rect(-83, 13, 80, 35), LEFT);
+        ink.text(
+            tr(self.page.name()),
+            24,
+            2,
+            c.text,
+            Rect(24, 9, 505, 45),
+            LEFT,
+        );
+        ink.fill(c.line, Rect(24, 60, 736, 1), 0);
+        for page in Page::ALL {
+            let Some(r) = self.area(Tab(page)) else {
                 continue;
             };
             let selected = self.page == page;
-            if selected {
-                ink.fill(0x1821402d, Rect(x, 17, w, 32), 9);
-                ink.fill(c.card, Rect(x, 16, w, 32), 9);
-                if self.view.contrast.is_some() {
-                    ink.outline(c.text, 1., Rect(x, 16, w, 32), 9);
-                }
-            } else if self.over(Tab(page)) {
-                ink.fill(c.hover, Rect(x, 16, w, 32), 9);
+            if selected || self.over(Tab(page)) {
+                ink.fill(if selected { c.mint } else { c.hover }, r, 4);
             }
-            let fg = if selected { c.green } else { c.muted };
-            ink.icon(icon, (x + icon_dx) as f32, 32., fg, 0.92);
-            ink.text(name, 14, 1, fg, Rect(x + label_dx, 15, w - 38, 33), LEFT);
+            if selected {
+                ink.fill(c.green, Rect(r.0, r.1 + 5, 2, r.3 - 10), 0);
+            }
+            ink.text(
+                tr(page.name()),
+                13,
+                1,
+                if selected { c.green } else { c.text },
+                Rect(r.0 + 11, r.1, r.2 - 14, r.3),
+                LEFT,
+            );
         }
         if self.over(Visible) {
             ink.fill(c.soft, Rect(554, 15, 104, 34), 10);
@@ -100,10 +123,10 @@ impl Ui {
             ("hidden", "Show pet")
         };
         ink.icon(icon, 572., 32., c.muted, 0.94);
-        ink.text(title, 13, 1, c.muted, Rect(589, 14, 72, 36), LEFT);
+        ink.text(tr(title), 13, 1, c.muted, Rect(589, 14, 72, 36), LEFT);
         ink.fill(c.line, Rect(671, 22, 1, 20), 0);
         if self.over(Minimize) {
-            ink.fill(c.soft, Rect(683, 14, 37, 36), 9);
+            ink.fill(c.soft, Rect(683, 14, 37, 36), 4);
         }
         ink.icon("min", 702., 32., c.text, 1.);
         if self.over(Close) {
@@ -119,41 +142,96 @@ impl Ui {
     }
 
     fn paint_scene(&self, ink: &Ink) {
-        let size = ((self.view.size as f32 * 0.75).round_ties_even() as i32 + 30).clamp(64, 145);
-        let top = 234 - (size as f64 * 0.865).round_ties_even() as i32;
+        let mut size =
+            ((self.view.size as f32 * 0.60).round_ties_even() as i32 + 27).clamp(50, 113);
+        if let Some(frame) = &self.preview_bubble {
+            let bubble_bottom = 105 + (frame.height as f32 / self.preview_scale).ceil() as i32;
+            size = size.min((235 - bubble_bottom - 2).max(1));
+        } else if self.view.labels && self.view.bubble_activity.is_some() {
+            size = size.min(101);
+        }
+        let top = 235 - size;
         let bounds = Rect(self.center - size / 2, top, size, size);
-        ink.landscape(
-            SCENE,
-            self.current.as_ref().or(self.idle.as_ref()),
-            bounds,
-            self.pixel_art,
+        let c = self.colors;
+        ink.fill(c.card, SCENE, 5);
+        ink.text(
+            tr("Live preview"),
+            13,
+            1,
+            c.text,
+            Rect(36, 80, 149, 27),
+            LEFT,
+        );
+        if let Some(frame) = self
+            .opacity_frame
+            .as_ref()
+            .or(self.current.as_ref())
+            .or(self.idle.as_ref())
+        {
+            ink.frame(frame, bounds, self.pixel_art);
+        }
+        let opacity = format!("{}%", self.view.pet_opacity.clamp(35, 100));
+        let motion = tr(if self.view.motion_reduced {
+            "Reduced motion"
+        } else {
+            "Motion on"
+        });
+        let mode = i18n::format(
+            "{opacity} opacity · {motion}",
+            &[("opacity", &opacity), ("motion", motion)],
+        );
+        ink.fill(c.line, Rect(36, 237, 312, 1), 0);
+        ink.text(&mode, 12, 0, c.muted, Rect(36, 240, 251, 24), LEFT);
+        let bubble = crate::sprite_color::derive_palette(
+            self.sprite_color.or(self.view.theme_sample),
+            c.dark,
+            self.view.contrast.is_some(),
+            crate::sprite_color::contrast_palette(c.card, c.text, c.green),
+        );
+        ink.dot(
+            self.view
+                .contrast
+                .map_or(bubble.background, |h| h.background),
+            331.,
+            252.,
+            6.,
+        );
+        ink.dot(
+            self.view.contrast.map_or(bubble.text, |h| h.text),
+            344.,
+            252.,
+            5.,
         );
         let contrast = self.view.contrast;
-        ink.outline(contrast.map_or(0x3231684f, |c| c.text), 1., SCENE, 16);
+        ink.outline(c.border, 1., SCENE, 5);
         if let Some(frame) = &self.preview_bubble {
-            let h = (top + size / 6 - 84).clamp(40, 57);
-            let w = frame.width * h / frame.height;
+            let w = (frame.width as f32 / self.preview_scale).ceil() as i32;
             let x = (self.center - w / 2).clamp(32, 352 - w);
-            ink.frame(frame, Rect(x, 84, w, h), false);
-        } else if let Some(active) = self.view.activity.as_ref().filter(|_| self.view.labels) {
+            ink.frame_pixels(frame, x, 105, self.preview_scale);
+        } else if let Some(active) = self
+            .view
+            .bubble_activity
+            .as_ref()
+            .filter(|_| self.view.labels && !self.view.speech_bubbles)
+        {
             let width = (44 + (active.label.encode_utf16().count() as f64 * 6.7) as i32).min(298);
-            let label = Rect(192 - width / 2, 87, width, 27);
-            ink.fill(contrast.map_or(0xeb1b2e2b, |c| c.background), label, 14);
+            let label = Rect(192 - width / 2, 105, width, 27);
+            ink.fill(contrast.map_or(c.paper, |c| c.background), label, 14);
             if let Some(c) = contrast {
                 ink.outline(c.text, 1., label, 14);
             }
             ink.dot(
                 contrast.map_or_else(|| accent(active.event.state.id), |c| c.text),
                 (208 - width / 2) as f32,
-                100.5,
+                118.5,
                 3.5,
             );
             ink.text(
                 &active.label,
                 12,
                 1,
-                contrast.map_or(0xffffffff, |c| c.text),
-                Rect(218 - width / 2, 86, width - 30, 28),
+                contrast.map_or(c.text, |c| c.text),
+                Rect(218 - width / 2, 104, width - 30, 28),
                 LEFT,
             );
         }
@@ -161,7 +239,7 @@ impl Ui {
 
     fn library(&self, ink: &Ink) {
         let c = self.colors;
-        ink.text("My pets", 18, 2, c.text, Rect(24, 281, 84, 33), LEFT);
+        ink.text(tr("My pets"), 18, 2, c.text, Rect(24, 281, 84, 33), LEFT);
         let count = self.view.pets.len().to_string();
         let w = 22 + (count.len() as i32 - 1) * 7;
         ink.fill(c.soft, Rect(100, 287, w, 21), 7);
@@ -194,8 +272,8 @@ impl Ui {
             } else {
                 c.card
             };
-            ink.fill(bg, row, 12);
-            ink.outline(if selected { c.edge } else { c.line }, 1., row, 12);
+            ink.fill(bg, row, 4);
+            ink.outline(if selected { c.edge } else { c.line }, 1., row, 4);
             let cached = self.thumbs.get(&entry.id);
             let image = if selected {
                 self.idle.as_ref()
@@ -213,7 +291,7 @@ impl Ui {
             } else {
                 (entry.source.as_str(), c.muted)
             };
-            ink.text(source, 12, 0, fg, Rect(88, y + 25, 208, 19), LEFT);
+            ink.text(tr(source), 12, 0, fg, Rect(88, y + 25, 208, 19), LEFT);
             if selected {
                 let cx = if entry.managed { 305. } else { 333. };
                 ink.dot(c.green, cx, (y + 26) as f32, 10.);
@@ -227,10 +305,10 @@ impl Ui {
             }
         }
         if let Some(r) = self.area(Drop) {
-            ink.outline(if self.over(Drop) { c.edge } else { c.line }, 1., r, 12);
+            ink.fill(c.line, Rect(r.0, r.1, r.2, 1), 0);
             ink.icon("plus", 55., 410., c.muted, 1.);
             ink.text(
-                "Drop a pack here or choose a file",
+                tr("Drop a pack here or choose a file"),
                 13,
                 0,
                 c.muted,
@@ -239,7 +317,7 @@ impl Ui {
             );
         }
         ink.text(
-            "Browse Petdex",
+            tr("Browse Petdex"),
             13,
             1,
             if self.over(Petdex) { c.press } else { c.green },
@@ -266,7 +344,7 @@ impl Ui {
             ink.outline(border, 1., r, 10);
             let middle = r.1 as f32 + r.3 as f32 * 0.5;
             ink.icon(icon, cx, middle, fg, 1.);
-            ink.text(title, 14, 1, fg, Rect(x, r.1 - 1, width, r.3), LEFT);
+            ink.text(tr(title), 14, 1, fg, Rect(x, r.1 - 1, width, r.3), LEFT);
             if id == Import {
                 ink.icon("down", 344., middle, fg, 0.86);
             }
@@ -312,18 +390,22 @@ impl Ui {
         };
         ink.fill(bg, bounds, 12);
         ink.dot(0x28000000, cx, (y + 13) as f32, 9.5);
-        ink.dot(
-            if on { c.on_green } else { 0xffffffff },
-            cx,
-            (y + 12) as f32,
-            9.,
-        );
+        let knob = if on {
+            c.on_green
+        } else if sidestep_core::colors::contrast(0xffffffff, bg) < 3.
+            && sidestep_core::colors::contrast(c.paper, bg) >= 3.
+        {
+            c.paper
+        } else {
+            0xffffffff
+        };
+        ink.dot(knob, cx, (y + 12) as f32, 9.);
     }
 
     fn badge(&self, ink: &Ink, number: Number) {
         let c = self.colors;
         let r = number.badge();
-        let editing = self.editing == Some(number);
+        let editing = self.editing == Some(Edit::Number(number));
         let down = self.pressed == Some(Badge(number));
         let bg = if editing {
             c.card
@@ -340,11 +422,11 @@ impl Ui {
         }
         if !editing {
             let formatted =
-                number.display(number.value(&self.view), self.separator) + number.spec().5;
+                number.display(number.value(&self.view), self.separator) + tr(number.spec().5);
             ink.text(
                 &formatted,
                 13,
-                1,
+                3,
                 if down { c.on_green } else { c.green },
                 Rect(r.0, r.1 - 1, r.2, r.3 + 1),
                 CENTER,
@@ -381,110 +463,163 @@ impl Ui {
 
     fn pet_controls(&self, ink: &Ink) {
         let c = self.colors;
-        ink.text("Dodge cursor", 19, 2, c.text, Rect(406, 88, 260, 29), LEFT);
+        ink.text(tr("Pet size"), 15, 1, c.text, Rect(406, 100, 211, 25), LEFT);
+        self.badge(ink, Number::Size);
+        self.slider(ink, Number::Size);
+        ink.fill(c.line, Rect(406, 172, 330, 1), 0);
+        ink.text(
+            tr("Home position"),
+            15,
+            1,
+            c.text,
+            Rect(406, 183, 174, 24),
+            LEFT,
+        );
+        ink.text(
+            tr(if self.view.dock == 3 {
+                "Custom"
+            } else {
+                "Bottom edge"
+            }),
+            12,
+            0,
+            c.muted,
+            Rect(587, 183, 149, 24),
+            RIGHT,
+        );
+        for (i, title) in ["Left", "Center", "Right"].into_iter().enumerate() {
+            self.segment(ink, Dock(i as i32), title, i as i32 == self.view.dock);
+        }
+        ink.text(
+            tr("Hold Shift or Alt while dragging to set a custom home."),
+            12,
+            0,
+            c.muted,
+            Rect(406, 260, 330, 26),
+            LEFT,
+        );
+    }
+
+    fn dodge_controls(&self, ink: &Ink) {
+        let c = self.colors;
+        ink.text(
+            tr("Dodge cursor"),
+            17,
+            2,
+            c.text,
+            Rect(24, 87, 260, 28),
+            LEFT,
+        );
         self.toggle(ink, Dodge, self.view.dodge);
         ink.text(
-            "Move aside when the pointer gets close.",
+            tr("Move aside when the pointer gets close."),
             13,
             0,
             c.muted,
-            Rect(406, 115, 330, 23),
+            Rect(24, 115, 330, 23),
             LEFT,
         );
-        for number in SLIDERS {
+        for number in DODGE_SLIDERS {
             let (top, title, ..) = number.spec();
-            let enabled = number.enabled(&self.view);
             ink.text(
-                title,
+                tr(title),
                 14,
                 1,
-                if enabled { c.text } else { c.pale },
-                Rect(406, top, 215, 25),
+                if number.enabled(&self.view) {
+                    c.text
+                } else {
+                    c.pale
+                },
+                Rect(24, top, 215, 25),
                 LEFT,
             );
             self.badge(ink, number);
             self.slider(ink, number);
         }
-        ink.fill(c.line, Rect(406, 318, 330, 1), 0);
-        ink.text(
-            "Home position",
-            14,
-            1,
-            c.text,
-            Rect(406, 390, 166, 23),
-            LEFT,
-        );
-        ink.text(
-            if self.view.dock == 3 {
-                "Custom"
-            } else {
-                "Bottom edge"
-            },
-            12,
-            0,
-            c.muted,
-            Rect(587, 390, 149, 23),
-            RIGHT,
-        );
-        ink.fill(c.soft, Rect(406, 421, 330, 37), 10);
-        for (i, label) in ["Left", "Center", "Right"].iter().enumerate() {
-            let i = i as i32;
-            let x = 409 + i * 108;
-            let selected = i == self.view.dock;
-            if selected {
-                ink.fill(0x1821402d, Rect(x, 425, 108, 31), 8);
-                ink.fill(c.card, Rect(x, 424, 108, 31), 8);
-            } else if self.over(Dock(i)) {
-                ink.fill(c.hover, Rect(x, 424, 108, 31), 8);
-            }
-            ink.text(
-                label,
-                13,
-                1,
-                if selected { c.green } else { c.muted },
-                Rect(x, 423, 108, 32),
-                CENTER,
-            );
+    }
+
+    fn button(&self, ink: &Ink, id: super::controls::Control, title: &str) {
+        if let Some(r) = self.area(id) {
+            let c = self.colors;
+            ink.fill(if self.over(id) { c.mint } else { c.card }, r, 4);
+            ink.outline(if self.over(id) { c.edge } else { c.line }, 1., r, 4);
+            ink.text(title, 13, 1, c.text, r, CENTER);
         }
     }
 
-    fn desktop_controls(&self, ink: &Ink) {
+    fn system_controls(&self, ink: &Ink) {
         let c = self.colors;
-        for (section, title) in [
-            (DesktopSection::Behavior, "Behavior"),
-            (DesktopSection::Accessibility, "Accessibility"),
-            (DesktopSection::AppRules, "App rules"),
-        ] {
-            let id = Section(section);
-            let Some(r) = self.area(id) else { continue };
-            let selected = self.desktop_section == section;
-            ink.fill(
-                if selected {
-                    c.mint
-                } else if self.over(id) {
-                    c.hover
+        ink.text(
+            tr("Run at startup"),
+            15,
+            1,
+            c.text,
+            Rect(406, 88, 253, 24),
+            LEFT,
+        );
+        self.toggle(ink, Startup, self.view.run_at_startup);
+        ink.text(tr("Language"), 15, 1, c.text, Rect(406, 128, 151, 26), LEFT);
+        self.button(ink, Language, self.language_name());
+        for (i, mode) in THEMES.into_iter().enumerate() {
+            self.segment(ink, Theme(i), mode, mode == self.view.theme);
+        }
+        if self.view.theme == "Custom" {
+            let defaults = ThemeColors::defaults(super::theme::is_dark("System"));
+            for (i, (label, color)) in FIELDS
+                .into_iter()
+                .zip([
+                    defaults.accent,
+                    defaults.background,
+                    defaults.panel,
+                    defaults.border,
+                    defaults.text,
+                ])
+                .enumerate()
+            {
+                let Some(r) = self.area(CustomColor(i)) else {
+                    continue;
+                };
+                let value = self.view.custom_colors.input(i);
+                let color = parse_hex(value).unwrap_or(color);
+                ink.text(tr(label), 13, 1, c.text, Rect(406, r.1, 192, r.3), LEFT);
+                let swatch = Rect(605, r.1 + 5, 18, 18);
+                ink.fill(color, swatch, 3);
+                ink.outline(c.border, 1., swatch, 3);
+                if self.editing == Some(Edit::Color(i)) {
+                    ink.outline(c.focus, 1., r, 4);
                 } else {
-                    c.soft
-                },
-                r,
-                9,
-            );
-            if selected {
-                ink.outline(c.edge, 1., r, 9);
+                    self.button(ink, CustomColor(i), &hex(color));
+                }
             }
+            self.button(ink, ResetColors, tr("Reset to defaults"));
             ink.text(
-                title,
-                13,
-                1,
-                if selected { c.green } else { c.muted },
-                r,
-                CENTER,
+                tr("Select a hex value to edit. Blank uses the default."),
+                12,
+                0,
+                c.muted,
+                Rect(406, 413, 330, 25),
+                LEFT,
             );
         }
-        match self.desktop_section {
-            DesktopSection::Behavior => self.desktop_behavior(ink),
-            DesktopSection::Accessibility => self.desktop_accessibility(ink),
-            DesktopSection::AppRules => self.desktop_app_rules(ink),
+        ink.text(tr("Updates"), 17, 2, c.text, Rect(24, 286, 330, 26), LEFT);
+        ink.text(
+            tr("Check on startup"),
+            14,
+            1,
+            c.text,
+            Rect(24, 322, 255, 25),
+            LEFT,
+        );
+        self.toggle(ink, AutoUpdate, self.view.auto_update);
+        let status = if self.view.update_status.is_empty() {
+            tr("No update check yet.")
+        } else {
+            &self.view.update_status
+        };
+        ink.text(status, 12, 0, c.muted, Rect(24, 353, 336, 28), WRAP);
+        self.button(ink, CheckUpdates, tr("Check for updates"));
+        if let Some(action) = self.view.update_action {
+            self.button(ink, UpdateAction, tr(action));
         }
     }
 
@@ -500,7 +635,7 @@ impl Ui {
             (
                 HideCapture,
                 "Hide during screenshots",
-                "Keep the pet out of Snipping Tool captures.",
+                "Hide while a screenshot tool is active.",
                 self.view.hide_capture,
             ),
             (
@@ -514,17 +649,17 @@ impl Ui {
         .enumerate()
         {
             let y = 108 + i as i32 * 49;
-            ink.text(title, 15, 1, c.text, Rect(406, y, 276, 24), LEFT);
-            ink.text(detail, 13, 0, c.muted, Rect(406, y + 21, 276, 19), LEFT);
+            ink.text(tr(title), 15, 1, c.text, Rect(406, y, 276, 24), LEFT);
+            ink.text(tr(detail), 13, 0, c.muted, Rect(406, y + 21, 276, 19), LEFT);
             self.toggle(ink, id, enabled);
         }
         ink.fill(c.line, Rect(406, 269, 330, 1), 0);
         ink.text(
-            "Global shortcuts",
+            tr("Global shortcuts"),
             19,
             2,
             c.text,
-            Rect(406, 276, 330, 29),
+            Rect(406, 268, 330, 29),
             LEFT,
         );
         for (i, title) in ["Show or hide pet", "Bring pet home"]
@@ -537,14 +672,14 @@ impl Ui {
             let conflict = !recording && self.view.hotkey_conflicts[i];
             let value = &self.view.hotkeys[i];
             let text = if recording {
-                "Press keys…"
+                tr("Press keys…")
             } else if value.is_empty() {
-                "Set shortcut"
+                tr("Set shortcut")
             } else {
                 value
             };
             ink.text(
-                title,
+                tr(title),
                 14,
                 1,
                 c.text,
@@ -553,7 +688,7 @@ impl Ui {
             );
             if conflict {
                 ink.text(
-                    "Unavailable",
+                    tr("Unavailable"),
                     12,
                     1,
                     c.red,
@@ -599,7 +734,7 @@ impl Ui {
         }
         if self.recording.is_some() {
             ink.text(
-                "Press a shortcut or choose modifiers first.",
+                tr("Press a shortcut or choose modifiers first."),
                 13,
                 1,
                 c.text,
@@ -623,7 +758,7 @@ impl Ui {
                     ink.outline(c.edge, 1., r, 9);
                 }
                 ink.text(
-                    label,
+                    tr(label),
                     13,
                     1,
                     if active { c.green } else { c.text },
@@ -635,14 +770,14 @@ impl Ui {
                 if self.over(CancelRecording) {
                     ink.fill(c.soft, r, 9);
                 }
-                ink.text("Cancel", 13, 1, c.muted, r, CENTER);
+                ink.text(tr("Cancel"), 13, 1, c.muted, r, CENTER);
             }
             ink.text(
-                if self.invalid_shortcut {
+                tr(if self.invalid_shortcut {
                     "Try Ctrl or Alt with A–Z, 0–9 or F1–F11."
                 } else {
                     "Use Ctrl or Alt with A–Z, 0–9 or F1–F11."
-                },
+                }),
                 13,
                 0,
                 if self.invalid_shortcut {
@@ -650,12 +785,12 @@ impl Ui {
                 } else {
                     c.muted
                 },
-                Rect(406, 441, 330, 26),
+                Rect(406, 454, 330, 26),
                 LEFT,
             );
         } else {
             ink.text(
-                "Click a shortcut to set or change it.",
+                tr("Click a shortcut to set or change it."),
                 13,
                 1,
                 c.muted,
@@ -668,7 +803,7 @@ impl Ui {
     fn desktop_accessibility(&self, ink: &Ink) {
         let c = self.colors;
         ink.text(
-            "Accessibility",
+            tr("Accessibility"),
             20,
             2,
             c.text,
@@ -676,7 +811,7 @@ impl Ui {
             LEFT,
         );
         ink.text(
-            "Use system preferences or choose a setting.",
+            tr("Use system preferences or choose a setting."),
             13,
             0,
             c.muted,
@@ -699,23 +834,71 @@ impl Ui {
         ] {
             let Some(r) = self.area(id) else { continue };
             let y = r.1 - 1;
-            ink.text(title, 15, 1, c.text, Rect(406, y, 136, 23), LEFT);
-            ink.text(detail, 12, 0, c.muted, Rect(406, y + 22, 145, 37), WRAP);
+            ink.text(tr(title), 15, 1, c.text, Rect(406, y, 136, 23), LEFT);
+            ink.text(tr(detail), 12, 0, c.muted, Rect(406, y + 22, 145, 37), WRAP);
             ink.fill(if self.over(id) { c.mint } else { c.soft }, r, 9);
             ink.outline(if self.over(id) { c.edge } else { c.line }, 1., r, 9);
-            ink.text(value, 13, 1, c.green, r, CENTER);
+            ink.text(tr(value), 13, 1, c.green, r, CENTER);
         }
-        ink.text("Pet opacity", 15, 1, c.text, Rect(406, 307, 215, 25), LEFT);
+        ink.text(
+            tr("Pet opacity"),
+            15,
+            1,
+            c.text,
+            Rect(406, 307, 215, 25),
+            LEFT,
+        );
         self.badge(ink, Number::Opacity);
         let n = Number::Opacity;
         self.slider(ink, n);
-        ink.text("35% to 100%", 12, 0, c.muted, Rect(406, 358, 330, 21), LEFT);
+        ink.text(
+            tr("35% to 100%"),
+            12,
+            0,
+            c.muted,
+            Rect(406, 358, 330, 21),
+            LEFT,
+        );
+        ink.text(
+            tr("Dodge pause"),
+            15,
+            1,
+            c.text,
+            Rect(406, 395, 144, 34),
+            LEFT,
+        );
+        self.button(ink, SummonPause, &self.summon_pause_text());
+        ink.text(
+            &self.tip(Some(SummonPause)),
+            12,
+            0,
+            c.muted,
+            Rect(406, 431, 330, 36),
+            WRAP,
+        );
     }
 
     fn desktop_app_rules(&self, ink: &Ink) {
         let c = self.colors;
         ink.text(
-            "Hide for selected apps",
+            tr("Use app rules"),
+            15,
+            1,
+            c.text,
+            Rect(24, 287, 275, 36),
+            LEFT,
+        );
+        self.toggle(ink, AppRules, self.view.app_rules_enabled);
+        ink.text(
+            &self.tip(Some(AppRules)),
+            12,
+            0,
+            c.muted,
+            Rect(24, 322, 336, 36),
+            WRAP,
+        );
+        ink.text(
+            tr("Hide for selected apps"),
             19,
             2,
             c.text,
@@ -728,7 +911,7 @@ impl Ui {
             ink.outline(if over { c.edge } else { c.line }, 1., r, 9);
             ink.icon("plus", (r.0 + 16) as f32, (r.1 + 17) as f32, c.green, 0.82);
             ink.text(
-                "Add app",
+                tr("Add app"),
                 13,
                 1,
                 c.green,
@@ -737,7 +920,11 @@ impl Ui {
             );
         }
         ink.text(
-            "Match the foreground executable name. Manual Hide always wins.",
+            tr(if self.view.app_rules_enabled {
+                "Match the active app’s executable name."
+            } else {
+                "Rules paused. You can still edit this list."
+            }),
             12,
             0,
             c.muted,
@@ -746,7 +933,7 @@ impl Ui {
         );
         if self.view.app_hide_rules.is_empty() {
             ink.text(
-                "No app rules yet.",
+                tr("No app rules yet."),
                 14,
                 1,
                 c.muted,
@@ -754,7 +941,7 @@ impl Ui {
                 LEFT,
             );
             ink.text(
-                "Add a rule to hide Sidestep over a game or app.",
+                tr("Add a rule to hide Sidestep over a game or app."),
                 12,
                 0,
                 c.muted,
@@ -774,7 +961,7 @@ impl Ui {
         {
             let row = app_rule_row(i);
             let y = row.1;
-            ink.fill(c.soft, row, 9);
+            ink.fill(c.line, Rect(row.0, row.1 + row.3, row.2, 1), 0);
             ink.text(rule, 13, 1, c.text, Rect(418, y, 270, 38), LEFT);
             let remove_id = RemoveAppRule(start + i);
             if let Some(remove) = self.area(remove_id) {
@@ -792,10 +979,13 @@ impl Ui {
         }
         if count > APP_RULES_PER_PAGE {
             ink.text(
-                &format!(
-                    "{}–{} of {count}",
-                    start + 1,
-                    (start + APP_RULES_PER_PAGE).min(count)
+                &i18n::format(
+                    "{first}–{last} of {count}",
+                    &[
+                        ("first", &(start + 1).to_string()),
+                        ("last", &(start + APP_RULES_PER_PAGE).min(count).to_string()),
+                        ("count", &count.to_string()),
+                    ],
                 ),
                 12,
                 0,
@@ -821,7 +1011,69 @@ impl Ui {
 
     fn agent_controls(&self, ink: &Ink) {
         let c = self.colors;
-        ink.text("Activity", 19, 2, c.text, Rect(406, 90, 95, 29), LEFT);
+        if self.area(BubbleDuration).is_some() {
+            ink.text(
+                tr("Bubble duration"),
+                14,
+                1,
+                c.text,
+                Rect(24, 291, 154, 30),
+                LEFT,
+            );
+            self.button(ink, BubbleDuration, tr(self.view.bubble_duration.name()));
+            let hint = match self.view.bubble_duration {
+                sidestep_core::config::BubbleDuration::Temporary => "Fade after a short time.",
+                sidestep_core::config::BubbleDuration::WhileActive => {
+                    "Stay visible until work ends or times out."
+                }
+                sidestep_core::config::BubbleDuration::AlwaysVisible => {
+                    "Show a quiet bubble between tasks."
+                }
+            };
+            ink.text(tr(hint), 12, 0, c.muted, Rect(24, 320, 336, 24), LEFT);
+        }
+        if let Some(Rect(_, y, ..)) = self.area(WorkTimeout) {
+            ink.text(
+                tr("Work timeout"),
+                14,
+                1,
+                c.text,
+                Rect(24, y, 154, 30),
+                LEFT,
+            );
+            self.button(ink, WorkTimeout, &self.work_timeout_text());
+            ink.text(
+                &self.tip(Some(WorkTimeout)),
+                12,
+                0,
+                c.muted,
+                Rect(24, y + 29, 336, 24),
+                LEFT,
+            );
+            if self.view.linked[0] {
+                ink.text(
+                    tr("Codex activity"),
+                    14,
+                    1,
+                    c.text,
+                    Rect(24, y + 63, 336, 25),
+                    LEFT,
+                );
+                if self.view.codex_details {
+                    ink.text(
+                        tr("Additional activity labels enabled"),
+                        12,
+                        0,
+                        c.muted,
+                        Rect(24, y + 90, 336, 26),
+                        LEFT,
+                    );
+                } else {
+                    self.button(ink, CodexDetails, tr("Add more activity labels"));
+                }
+            }
+        }
+        ink.text(tr("Activity"), 19, 2, c.text, Rect(406, 90, 95, 29), LEFT);
         let (style, hint) = if !self.view.labels {
             (ActivityOff, "Your pet still reacts without showing text.")
         } else if self.view.speech_bubbles {
@@ -837,7 +1089,7 @@ impl Ui {
         ] {
             self.segment(ink, id, title, id == style);
         }
-        ink.text(hint, 13, 0, c.muted, Rect(406, 121, 334, 23), LEFT);
+        ink.text(tr(hint), 13, 0, c.muted, Rect(406, 121, 334, 23), LEFT);
         let rows = [
             ("Codex", "terminal", c.text),
             (
@@ -859,15 +1111,20 @@ impl Ui {
             } else {
                 ("Not connected", "Connect", c.muted, c.green)
             };
-            ink.fill(alpha(color, 23), Rect(406, top + 7, 36, 36), 10);
+            let color = if self.view.contrast.is_some() {
+                c.text
+            } else {
+                ink.fill(alpha(color, 23), Rect(406, top + 7, 36, 36), 10);
+                color
+            };
             ink.icon(icon, 424., (top + 25) as f32, color, 1.12);
             ink.text(name, 14, 1, c.text, Rect(454, top + 1, 163, 25), LEFT);
-            ink.text(status, 12, 0, fg, Rect(454, top + 24, 165, 19), LEFT);
+            ink.text(tr(status), 12, 0, fg, Rect(454, top + 24, 165, 19), LEFT);
             let r = Rect(631, top + 9, 105, 32);
             ink.fill(if over { c.mint } else { c.paper }, r, 9);
             ink.outline(if over { c.edge } else { c.line }, 1., r, 9);
             ink.text(
-                button,
+                tr(button),
                 13,
                 1,
                 button_fg,
@@ -881,9 +1138,9 @@ impl Ui {
         } else {
             ("Off", c.pale, c.muted)
         };
-        ink.text("Local API", 14, 1, c.text, Rect(406, 303, 74, 23), LEFT);
+        ink.text(tr("Local API"), 14, 1, c.text, Rect(406, 303, 74, 23), LEFT);
         ink.dot(dot, 485., 315., 3.);
-        ink.text(status, 12, 1, fg, Rect(495, 303, 98, 23), LEFT);
+        ink.text(tr(status), 12, 1, fg, Rect(495, 303, 98, 23), LEFT);
         let endpoint = format!("http://127.0.0.1:{}/state", self.view.port);
         ink.text(
             &endpoint,
@@ -898,12 +1155,12 @@ impl Ui {
             LEFT,
         );
         ink.icon("copy", 587., 337., c.green, 0.85);
-        ink.text("Port", 12, 1, c.muted, Rect(605, 301, 74, 23), CENTER);
+        ink.text(tr("Port"), 12, 1, c.muted, Rect(605, 301, 74, 23), CENTER);
         self.badge(ink, Number::Port);
         self.toggle(ink, Api, self.view.listening);
         ink.fill(c.line, Rect(406, 355, 330, 1), 0);
         ink.text(
-            "Try a reaction",
+            tr("Try a reaction"),
             14,
             1,
             c.text,
@@ -922,7 +1179,7 @@ impl Ui {
                 || self.over(Sample(i));
             ink.fill(if active { c.mint } else { c.soft }, r, 9);
             ink.text(
-                title,
+                tr(title),
                 13,
                 1,
                 if active { c.green } else { c.text },
@@ -932,7 +1189,7 @@ impl Ui {
         }
         ink.icon("terminal", 416., 451., c.green, 0.94);
         ink.text(
-            "Connect another tool",
+            tr("Connect another tool"),
             13,
             1,
             c.green,
@@ -949,13 +1206,13 @@ impl Ui {
         let c = self.colors;
         if selected || self.over(id) {
             let area = Rect(x, y + 1, w, h - 2);
-            ink.fill(if selected { c.card } else { c.hover }, area, 8);
+            ink.fill(if selected { c.mint } else { c.hover }, area, 8);
             if selected && self.view.contrast.is_some() {
                 ink.outline(c.text, 1., area, 8);
             }
         }
         ink.text(
-            title,
+            tr(title),
             13,
             1,
             if selected { c.green } else { c.muted },
@@ -973,30 +1230,24 @@ impl Ui {
                 13,
                 1,
                 if self.warning { c.red } else { c.green },
-                Rect(24, 502, 272, 46),
+                Rect(24, 502, 522, 46),
                 WRAP,
             );
-        } else if let Some(Rect(x, y, w, h)) = self.area(Startup) {
-            self.toggle(ink, Startup, self.view.run_at_startup);
+        } else if let Some(focus) = self.focus {
             ink.text(
-                "Run at startup",
-                14,
+                &self.focus_label(focus),
+                13,
                 1,
-                if self.over(Startup) { c.green } else { c.text },
-                Rect(x + 58, y, w - 58, h),
-                LEFT,
+                c.muted,
+                Rect(24, 502, 522, 46),
+                WRAP,
             );
-        }
-        ink.text("Theme", 13, 1, c.muted, Rect(304, 508, 48, 36), LEFT);
-        ink.fill(c.soft, Rect(352, 508, 198, 36), 10);
-        for (i, mode) in THEMES.into_iter().enumerate() {
-            self.segment(ink, Theme(i), mode, mode == self.view.theme);
         }
         if self.over(Quit) {
             ink.fill(c.soft, Rect(567, 508, 73, 36), 9);
         }
         ink.text(
-            "Quit",
+            tr("Quit"),
             14,
             1,
             if self.over(Quit) { c.red } else { c.muted },
@@ -1008,6 +1259,13 @@ impl Ui {
             Rect(652, 507, 108, 38),
             11,
         );
-        ink.text("Done", 14, 1, c.on_green, Rect(652, 505, 108, 40), CENTER);
+        ink.text(
+            tr("Done"),
+            14,
+            1,
+            c.on_green,
+            Rect(652, 505, 108, 40),
+            CENTER,
+        );
     }
 }

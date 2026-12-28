@@ -3,18 +3,6 @@
 //! Keeping system flags as inputs makes the precedence and numeric bounds
 //! testable without reading or changing the current Windows profile.
 
-/// Resolve the persisted System / On / Off choice against a sampled OS flag.
-/// Unknown values safely behave as System so corrupt preferences do not turn
-/// an accessibility setting off unexpectedly.
-pub(crate) fn resolve(mode: &str, system_enabled: bool) -> bool {
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "on" | "enabled" | "true" => true,
-        "off" | "disabled" | "false" => false,
-        "system" | "" => system_enabled,
-        _ => system_enabled,
-    }
-}
-
 /// Clamp opacity to a visible, comfortable range. 35% leaves the pet
 /// distinguishable against typical desktop backgrounds while still allowing
 /// substantial transparency.
@@ -69,11 +57,7 @@ impl ContrastColors {
 /// Snapshot of the Windows preferences used by System mode. A failed Win32
 /// query is represented as `false` so a missing preference cannot accidentally
 /// enable a stronger visual effect than the OS currently requests.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SystemPreferences {
-    pub reduced_motion: bool,
-    pub high_contrast: bool,
-}
+pub(crate) use sidestep_core::platform::Accessibility as SystemPreferences;
 
 /// Translate the raw Windows animation flag into the user-facing preference.
 /// SPI_GETCLIENTAREAANIMATION reports whether animation is enabled, so its
@@ -140,6 +124,27 @@ pub(crate) fn system_preferences() -> SystemPreferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve(mode: &str, system_enabled: bool) -> bool {
+        from_windows_flags(Some(!system_enabled), None)
+            .resolved(mode, "System")
+            .reduced_motion
+    }
+
+    #[test]
+    fn windows_contrast_has_priority_over_all_saved_modes() {
+        let resolve_high_contrast = |mode: &str, flag| {
+            from_windows_flags(None, Some(flag))
+                .resolved("System", mode)
+                .high_contrast
+        };
+        for mode in ["Off", "disabled", "On", "System", "unknown"] {
+            assert!(resolve_high_contrast(mode, true));
+        }
+        assert!(resolve_high_contrast("On", false));
+        assert!(!resolve_high_contrast("Off", false));
+        assert!(!resolve_high_contrast("System", false));
+    }
 
     #[test]
     fn explicit_modes_override_mock_system_preferences() {

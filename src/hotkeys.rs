@@ -3,94 +3,22 @@ use windows_sys::Win32::{Foundation::HWND, UI::Input::KeyboardAndMouse::*};
 
 const INVALID: &str = "Use Ctrl or Alt with A–Z, 0–9 or F1–F11.";
 const BUSY: &str = "Shortcut unavailable. Choose another combination.";
+const RELEASE_FAILED: &str = "Could not release the old shortcut.";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Chord {
-    vk: u32,
-    mods: u32,
-}
-
-impl Chord {
-    fn new(vk: u32, mods: u32) -> Option<Self> {
-        if mods & (MOD_CONTROL | MOD_ALT) == 0
-            || mods & !(MOD_CONTROL | MOD_ALT | MOD_SHIFT) != 0
-            || (mods == MOD_ALT && vk == VK_F4 as u32)
-            || !(matches!(vk, 0x30..=0x39 | 0x41..=0x5a)
-                || (VK_F1 as u32..=VK_F11 as u32).contains(&vk))
-        {
-            return None;
-        }
-        Some(Self { vk, mods })
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        let (prefix, key) = text.rsplit_once('+')?;
-        let mut mods = 0;
-        for name in prefix.split('+') {
-            let flag = match name.trim().to_ascii_lowercase().as_str() {
-                "ctrl" => MOD_CONTROL,
-                "alt" => MOD_ALT,
-                "shift" => MOD_SHIFT,
-                _ => return None,
-            };
-            if mods & flag != 0 {
-                return None;
-            }
-            mods |= flag;
-        }
-        let key = key.trim().to_ascii_uppercase();
-        let vk = match key.as_bytes() {
-            [c] if c.is_ascii_alphanumeric() => *c as u32,
-            [b'F', b'1'..=b'9'] | [b'F', b'1', b'0'..=b'1'] => {
-                VK_F1 as u32 + key[1..].parse::<u32>().ok()? - 1
-            }
-            _ => return None,
-        };
-        Self::new(vk, mods)
-    }
-
-    fn label(self) -> String {
-        let mut name = String::new();
-        for (flag, prefix) in [
-            (MOD_CONTROL, "Ctrl+"),
-            (MOD_ALT, "Alt+"),
-            (MOD_SHIFT, "Shift+"),
-        ] {
-            if self.mods & flag != 0 {
-                name.push_str(prefix);
-            }
-        }
-        if self.vk >= VK_F1 as u32 {
-            name.push_str(&format!("F{}", self.vk - VK_F1 as u32 + 1));
-        } else {
-            name.push(self.vk as u8 as char);
-        }
-        name
-    }
-
-    fn message(self) -> u32 {
-        (self.vk << 16) | self.mods
-    }
-}
-
-pub fn binding(vk: u32, modifiers: u32) -> Option<String> {
-    Chord::new(vk, modifiers).map(Chord::label)
-}
-
-pub fn normalize(text: &str) -> Option<String> {
-    if text.trim().is_empty() {
-        Some(String::new())
-    } else {
-        Chord::parse(text).map(Chord::label)
-    }
-}
+pub use sidestep_core::hotkeys::binding;
+#[cfg(test)]
+use sidestep_core::hotkeys::normalize;
+use sidestep_core::hotkeys::Chord;
 
 pub struct Hotkeys {
     #[cfg(not(test))]
     hwnd: HWND,
     #[cfg(test)]
     registry: std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<i32, Chord>>>,
+    #[cfg(test)]
+    failed_releases: std::cell::Cell<usize>,
     slots: [Option<(i32, Chord)>; 2],
+    pending_release: Option<i32>,
     next: i32,
 }
 
@@ -101,7 +29,10 @@ impl Hotkeys {
             hwnd: _hwnd,
             #[cfg(test)]
             registry: Default::default(),
+            #[cfg(test)]
+            failed_releases: Default::default(),
             slots: [None; 2],
+            pending_release: None,
             next: 1,
         }
     }
@@ -122,6 +53,12 @@ impl Hotkeys {
 
     pub fn set(&mut self, index: usize, binding: &str) -> Result<(), &'static str> {
         let old = *self.slots.get(index).ok_or(INVALID)?;
+        if let Some(id) = self.pending_release {
+            if !self.unregister(id) {
+                return Err(RELEASE_FAILED);
+            }
+            self.pending_release = None;
+        }
         let replacement = if binding.is_empty() {
             None
         } else {
@@ -154,9 +91,13 @@ impl Hotkeys {
         if let Some((id, _)) = old {
             if !self.unregister(id) {
                 if let Some((new_id, _)) = replacement {
-                    self.unregister(new_id);
+                    // Keep ownership even if Windows rejects both releases.
+                    // Ignore this ID's messages and retry on rebind or exit.
+                    if !self.unregister(new_id) {
+                        self.pending_release = Some(new_id);
+                    }
                 }
-                return Err("Could not release the old shortcut.");
+                return Err(RELEASE_FAILED);
             }
         }
         self.slots[index] = replacement;
@@ -176,6 +117,9 @@ impl Drop for Hotkeys {
         for (id, _) in self.slots.iter().flatten() {
             self.unregister(*id);
         }
+        if let Some(id) = self.pending_release {
+            self.unregister(id);
+        }
     }
 }
 
@@ -192,6 +136,10 @@ impl Hotkeys {
     }
 
     fn unregister(&self, id: i32) -> bool {
+        if self.failed_releases.get() > 0 {
+            self.failed_releases.set(self.failed_releases.get() - 1);
+            return false;
+        }
         self.registry.borrow_mut().remove(&id).is_some()
     }
 
@@ -204,6 +152,50 @@ impl Hotkeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_failures_keep_the_old_binding_and_release_the_replacement() {
+        for retry in [false, true] {
+            let mut keys = Hotkeys::new(std::ptr::null_mut());
+            let registry = keys.registry.clone();
+            keys.set(0, "Ctrl+A").unwrap();
+            let (id, chord) = keys.message(0);
+            keys.failed_releases.set(2);
+            assert_eq!(
+                keys.set(0, "Ctrl+B"),
+                Err("Could not release the old shortcut.")
+            );
+            assert_eq!(keys.action(id, chord), Some(0));
+            if retry {
+                keys.set(0, "Ctrl+B").unwrap();
+                assert_eq!(keys.action(id, chord), None);
+                assert_eq!(registry.borrow().len(), 1);
+            }
+            drop(keys);
+            assert!(registry.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn wraparound_skips_live_ids_and_rejects_stale_or_malformed_messages() {
+        let mut keys = Hotkeys::new(std::ptr::null_mut());
+        keys.set(0, "Alt+T").unwrap();
+        keys.next = 0xbfff;
+        keys.set(1, "Alt+Y").unwrap();
+        let (old_id, chord) = keys.message(1);
+        assert_eq!(old_id, 0xbfff);
+        keys.set(1, "Alt+Z").unwrap();
+        let (new_id, next_chord) = keys.message(1);
+        assert_eq!(new_id, 2);
+        assert_eq!(keys.action(old_id, chord), None);
+        assert_eq!(keys.action(new_id, chord), None);
+        assert_eq!(keys.action(new_id, -1), None);
+        assert_eq!(keys.action(usize::MAX, next_chord), None);
+        assert_eq!(keys.action(new_id, next_chord), Some(1));
+        assert!(keys.set(usize::MAX, "Ctrl+A").is_err());
+        assert!(!keys.bound(usize::MAX));
+        assert_eq!(keys.registry.borrow().len(), 2);
+    }
 
     #[test]
     fn capture_and_config_agree() {

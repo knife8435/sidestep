@@ -8,8 +8,7 @@ use std::{
 };
 use windows_sys::Win32::Networking::WinHttp::*;
 
-pub(crate) const GITHUB_FEED: &str =
-    "https://api.github.com/repos/knife8435/sidestep/releases/latest";
+pub(crate) use sidestep_core::config::GITHUB_FEED;
 const RELEASES: &str = "https://github.com/knife8435/sidestep/releases";
 pub(crate) const INSTALLED: &str = env!("SIDESTEP_VERSION");
 pub(crate) const FILENAME: &str = "Sidestep-Portable-win-x64.exe";

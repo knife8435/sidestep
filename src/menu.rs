@@ -1,14 +1,11 @@
 //! Tray icon and themed native menu popups, with Windows keyboard navigation.
 use crate::{
     config::Preferences,
-    dashboard::{
-        is_dark,
-        theme::{colorref, Palette},
-    },
+    dashboard::theme::{colorref, Palette},
     native::{self, wide},
     position::Monitor,
-    update::Updater,
 };
+use sidestep_core::i18n::{self, tr};
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
@@ -49,33 +46,42 @@ impl Tray {
         tray
     }
     pub fn add(&self) {
-        unsafe {
-            Shell_NotifyIconW(NIM_ADD, &self.data);
+        self.publish(NIM_ADD);
+    }
+    fn publish(&self, operation: u32) {
+        // Tests exercise the icon data and commands without touching Explorer.
+        if !cfg!(test) {
+            unsafe {
+                Shell_NotifyIconW(operation, &self.data);
+            }
         }
     }
     fn set_tip(&mut self, label: Option<&str>) {
-        let text = format!("Sidestep  ·  {}", label.unwrap_or("Open settings"));
+        let text = i18n::format(
+            "Sidestep  ·  {status}",
+            &[("status", label.unwrap_or_else(|| tr("Open settings")))],
+        );
         let mut data = [0u16; 128];
         for (dst, c) in data[..63].iter_mut().zip(text.encode_utf16()) {
             *dst = c;
         }
         if text.encode_utf16().count() > 63 {
             data[62] = '…' as u16;
+            if (0xd800..=0xdbff).contains(&data[61]) {
+                data[61] = '…' as u16;
+                data[62] = 0;
+            }
         }
         self.data.szTip = data;
     }
     pub fn tip(&mut self, label: Option<&str>) {
         self.set_tip(label);
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &self.data);
-        }
+        self.publish(NIM_MODIFY);
     }
 }
 impl Drop for Tray {
     fn drop(&mut self) {
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &self.data);
-        }
+        self.publish(NIM_DELETE);
     }
 }
 
@@ -90,8 +96,6 @@ pub enum Command {
     Labels,
     Bring,
     Quit,
-    Updates,
-    Status,
     Check,
     Download,
     Auto,
@@ -103,8 +107,7 @@ pub enum Command {
     Remove,
 }
 use Command::{
-    Auto, Bring, Browse, Check, Dodge, Download, File, Folder, Help, Import, Labels, Open, Quit,
-    Remove, Status, Updates, Visibility,
+    Bring, Browse, Dodge, File, Folder, Help, Import, Labels, Open, Quit, Remove, Visibility,
 };
 struct Item {
     cmd: Command,
@@ -135,45 +138,52 @@ impl Item {
         Self::new(Command::None, "").enabled(false)
     }
 }
-fn tray_items(p: &Preferences, visible: bool, u: &Updater) -> Vec<Item> {
-    let mut sub = Item::new(Updates, &u.title());
-    sub.children
-        .push(Item::new(Status, u.status()).enabled(false));
-    sub.children
-        .push(Item::new(Check, "Check for updates").enabled(!u.busy()));
-    if let Some(label) = u.action() {
-        sub.children
-            .push(Item::new(Download, label).enabled(!u.busy()));
-    }
-    sub.children.push(Item::separator());
-    sub.children
-        .push(Item::new(Auto, "Check on startup").checked(p.auto_update));
-    vec![
-        Item::new(Open, "Open Sidestep"),
-        Item::new(Import, "Import a pet…"),
-        Item::separator(),
-        Item::new(Visibility, if visible { "Hide pet" } else { "Show pet" }),
-        Item::new(Dodge, "Dodge cursor").checked(p.primary.dodge),
+fn tray_items(p: &Preferences, visible: bool, pet: &str, from_pet: bool) -> Vec<Item> {
+    let mut items = vec![
+        Item::new(
+            Visibility,
+            tr(if visible { "Hide pet" } else { "Show pet" }),
+        ),
+        Item::new(
+            Command::None,
+            &i18n::format("Current pet · {name}", &[("name", pet)]),
+        )
+        .enabled(false),
         Item::new(
             Labels,
-            if p.speech_bubbles {
-                "Show speech bubbles"
+            tr(if p.show_activity {
+                "Mute bubbles"
             } else {
-                "Show activity labels"
-            },
-        )
-        .checked(p.show_activity),
-        Item::new(Bring, "Bring to this screen"),
-        Item::separator(),
-        sub,
-        Item::new(Quit, "Quit Sidestep"),
-    ]
+                "Unmute bubbles"
+            }),
+        ),
+        Item::new(Open, tr("Open settings")),
+    ];
+    if from_pet {
+        // Keep Settings first in the pet's context menu. The tray uses its
+        // own order, with the visibility toggle first.
+        let settings = items.pop().expect("settings item");
+        items.insert(0, settings);
+        items.extend([
+            Item::separator(),
+            Item::new(Bring, tr("Bring to this screen")),
+            Item::new(Dodge, tr("Dodge cursor")).checked(p.primary.dodge),
+            Item::new(Import, tr("Import a pet…")),
+        ]);
+    }
+    items.push(Item::new(Quit, tr("Quit")));
+    items
 }
 
 // A held Alt unlocks the overlay, but its auto-repeat also cancels a native
 // popup. Filter only repeats in this thread's menu loop, leaving fresh Alt
 // presses, key releases and normal menu navigation to Windows.
 struct PetMenuFilter(HHOOK);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FILTERED_REPEATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 impl PetMenuFilter {
     fn install() -> Self {
@@ -184,6 +194,8 @@ impl PetMenuFilter {
                     && msg.wParam == VK_MENU as usize
                     && msg.lParam & (1 << 30) != 0
                 {
+                    #[cfg(test)]
+                    FILTERED_REPEATS.set(FILTERED_REPEATS.get() + 1);
                     return 1;
                 }
             }
@@ -209,41 +221,40 @@ pub fn tray(
     at: POINT,
     p: &Preferences,
     visible: bool,
-    u: &Updater,
+    pet: &str,
+    colors: Palette,
     from_pet: bool,
 ) -> impl FnOnce() -> Command + 'static {
-    let items = tray_items(p, visible, u);
-    let theme = p.theme.clone();
+    let items = tray_items(p, visible, pet, from_pet);
     move || {
         let _filter = from_pet.then(PetMenuFilter::install);
-        popup(at, &theme, items)
+        popup(at, colors, items)
     }
 }
-pub fn import(x: i32, y: i32, theme: &str) -> Command {
+pub fn import(x: i32, y: i32, colors: Palette) -> Command {
     popup(
         POINT { x, y },
-        theme,
+        colors,
         vec![
-            Item::new(File, "Choose a file…"),
-            Item::new(Folder, "Choose a folder…"),
-            Item::new(Command::PastePetdex, "Paste Petdex link…"),
+            Item::new(File, tr("Choose a file…")),
+            Item::new(Folder, tr("Choose a folder…")),
+            Item::new(Command::PastePetdex, tr("Paste Petdex link…")),
             Item::separator(),
-            Item::new(Browse, "Browse Petdex"),
-            Item::new(Help, "Supported packs"),
+            Item::new(Browse, tr("Browse Petdex")),
+            Item::new(Help, tr("Supported packs")),
         ],
     )
 }
-pub fn remove(x: i32, y: i32, theme: &str) -> bool {
+pub fn remove(x: i32, y: i32, colors: Palette) -> bool {
     popup(
         POINT { x, y },
-        theme,
-        vec![Item::new(Remove, "Remove from library")],
+        colors,
+        vec![Item::new(Remove, tr("Remove from library"))],
     ) == Remove
 }
 
 struct Context {
     items: Vec<Item>,
-    updates: Option<(HMENU, u32, HMENU)>,
     colors: Palette,
     scale: f64,
     regular: HFONT,
@@ -251,8 +262,7 @@ struct Context {
     background: HBRUSH,
 }
 impl Context {
-    unsafe fn new(theme: &str, scale: f64) -> Self {
-        let colors = Palette::new(is_dark(theme));
+    unsafe fn new(colors: Palette, scale: f64) -> Self {
         let font = |weight| {
             CreateFontW(
                 -(12. * scale).round() as i32,
@@ -273,7 +283,6 @@ impl Context {
         };
         Self {
             items: Vec::new(),
-            updates: None,
             colors,
             scale,
             regular: font(400),
@@ -333,8 +342,6 @@ impl Context {
             let added = InsertMenuItemW(m, i as u32, 1, &info) != 0;
             if !sub.is_null() && !added {
                 DestroyMenu(sub);
-            } else if !sub.is_null() && item.cmd == Updates {
-                self.updates = Some((m, i as u32, sub));
             }
             self.items.push(item);
         }
@@ -352,65 +359,13 @@ impl Drop for Context {
 }
 thread_local! {static ACTIVE:RefCell<Option<Context>>=const{RefCell::new(Option::None)};}
 
-// A worker can finish inside TrackPopupMenuEx's nested message loop. Keep the
-// current mouse/keyboard selection and refresh the existing native menu. Never
-// hold a mutable borrow during a call that can send WM_DRAWITEM synchronously.
-pub fn update_completed(title: &str, status: &str, action: Option<&str>) {
-    let Some((root, index, sub)) = ACTIVE.with(|s| s.borrow().as_ref()?.updates) else {
-        return;
-    };
-    let replace = |menu, position, item: Item| {
-        let mut label = item.label.clone();
-        let mut info = MENUITEMINFOW {
-            cbSize: size_of::<MENUITEMINFOW>() as u32,
-            fMask: MIIM_DATA | MIIM_STATE | MIIM_STRING,
-            fState: if item.enabled {
-                MFS_ENABLED
-            } else {
-                MFS_DISABLED
-            },
-            dwTypeData: label.as_mut_ptr(),
-            wID: item.cmd as u32,
-            fType: MFT_OWNERDRAW,
-            ..Default::default()
-        };
-        let insert = ACTIVE.with(|s| {
-            let mut active = s.borrow_mut();
-            let items = &mut active.as_mut().unwrap().items;
-            if let Some(i) = items.iter().position(|old| old.cmd == item.cmd) {
-                items[i] = item;
-                info.dwItemData = i + 1;
-                false
-            } else {
-                items.push(item);
-                info.dwItemData = items.len();
-                true
-            }
-        });
-        unsafe {
-            if insert {
-                info.fMask |= MIIM_ID | MIIM_FTYPE;
-                InsertMenuItemW(menu, position, 1, &info);
-            } else {
-                SetMenuItemInfoW(menu, position, 1, &info);
-            }
-        }
-    };
-    replace(root, index, Item::new(Updates, title));
-    replace(sub, 0, Item::new(Status, status).enabled(false));
-    replace(sub, 1, Item::new(Check, "Check for updates"));
-    if let Some(label) = action {
-        replace(sub, 2, Item::new(Download, label));
-    }
-}
-
-fn popup(at: POINT, theme: &str, items: Vec<Item>) -> Command {
+fn popup(at: POINT, colors: Palette, items: Vec<Item>) -> Command {
     let Ok(owner) = native::Window::menu_owner() else {
         return Command::None;
     };
     let scale = Monitor::at(at).scale;
     unsafe {
-        let mut context = Context::new(theme, scale);
+        let mut context = Context::new(colors, scale);
         let menu = context.make(items);
         if menu.is_null() {
             return Command::None;
@@ -467,7 +422,11 @@ pub unsafe fn draw(_: HWND, msg: u32, l: isize) -> isize {
             SelectObject(dc, old);
             ReleaseDC(null_mut(), dc);
             m.itemWidth = (size.cx + c.px(45)) as u32;
-            m.itemHeight = c.px(if item.cmd == Command::None { 7 } else { 25 }) as u32;
+            m.itemHeight = c.px(if item.cmd == Command::None && item.label.len() == 1 {
+                7
+            } else {
+                25
+            }) as u32;
         } else {
             let d = &*(l as *const DRAWITEMSTRUCT);
             if d.CtlType != ODT_MENU {
@@ -485,7 +444,7 @@ pub unsafe fn draw(_: HWND, msg: u32, l: isize) -> isize {
             FillRect(dc, &r, bg);
             DeleteObject(bg);
             let cy = (r.top + r.bottom) / 2;
-            if item.cmd == Command::None {
+            if item.cmd == Command::None && item.label.len() == 1 {
                 let line = CreateSolidBrush(colorref(p.line));
                 r.top = cy;
                 r.bottom = cy + 1;
@@ -533,144 +492,55 @@ pub unsafe fn draw(_: HWND, msg: u32, l: isize) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn update_result_refreshes_open_menu() {
-        let prefs = Preferences::default();
-        let updater = Updater::new("", std::path::Path::new("."), null_mut(), 0);
-        let mut items = tray_items(&prefs, true, &updater);
-        items[8].children[1].enabled = false;
-        unsafe {
-            let mut ctx = Context::new("Dark", 1.);
-            let root = ctx.make(items);
-            let sub = GetSubMenu(root, 8);
-            assert_eq!(GetMenuItemCount(sub), 4);
-            assert_ne!(GetMenuState(sub, 1, MF_BYPOSITION) & MF_DISABLED, 0);
-            ACTIVE.with(|s| s.replace(Some(ctx)));
-            let next = crate::update::next_version();
-            let title = format!("Update to {next}");
-            let offer = format!("Version {next} available.");
-            for (status, action) in [
-                (offer.as_str(), "Download portable EXE"),
-                ("EXE verified. Install manually.", "Show downloaded EXE"),
-            ] {
-                update_completed(&title, status, Some(action));
-                assert_eq!(GetSubMenu(root, 8), sub);
-                assert_eq!(GetMenuItemCount(sub), 5);
-                assert_eq!(GetMenuState(sub, 1, MF_BYPOSITION) & MF_DISABLED, 0);
-                assert_eq!(GetMenuItemID(sub, 2), Download as u32);
-                assert_eq!(GetMenuItemID(sub, 4), Auto as u32);
-                for (m, pos, text) in [
-                    (root, 8, title.as_str()),
-                    (sub, 0, status),
-                    (sub, 2, action),
-                ] {
-                    let mut info = MENUITEMINFOW {
-                        cbSize: size_of::<MENUITEMINFOW>() as u32,
-                        fMask: MIIM_DATA | MIIM_FTYPE,
-                        ..Default::default()
-                    };
-                    assert_ne!(GetMenuItemInfoW(m, pos, 1, &mut info), 0);
-                    assert_ne!(info.fType & MFT_OWNERDRAW, 0);
-                    ACTIVE.with(|s| {
-                        let ctx = s.borrow();
-                        let item = &ctx.as_ref().unwrap().items[info.dwItemData - 1];
-                        assert_eq!(item.label, wide(text));
-                    });
-                }
-            }
-            DestroyMenu(root);
-            ACTIVE.with(|s| s.take());
+    fn truncating_a_localized_tray_tip_never_splits_a_surrogate_pair() {
+        let mut tray = Tray {
+            data: NOTIFYICONDATAW::default(),
+        };
+        for offset in [0, 1] {
+            tray.set_tip(Some(&format!("{}{}", "a".repeat(offset), "🐾".repeat(45))));
+            let tip = tray.data.szTip;
+            let end = tip.iter().position(|v| *v == 0).unwrap();
+            assert!(end <= 63);
+            assert!(String::from_utf16(&tip[..end]).unwrap().ends_with('…'));
         }
     }
 
     #[test]
-    fn windows_menu_items_and_dark_light_paint() {
-        let _receiver = native::Window::receiver().unwrap();
-        let owner = native::Window::menu_owner().unwrap();
-        let prefs = Preferences::default();
-        let mut updater = Updater::new("", std::path::Path::new("."), null_mut(), 0);
-        updater.startup(true, 0);
-        for (theme, scale) in [("Light", 1.), ("Dark", 1.5), ("System", 2.)] {
+    fn tray_commands_and_pet_context() {
+        let mut prefs = Preferences::default();
+        let commands = |items: &[Item]| items.iter().map(|item| item.cmd).collect::<Vec<_>>();
+        let items = tray_items(&prefs, true, "Pip", false);
+        assert_eq!(
+            commands(&items),
+            [Visibility, Command::None, Labels, Open, Quit]
+        );
+        assert_eq!(items[1].label, wide("Current pet · Pip"));
+        assert!(!items[1].enabled);
+        assert_eq!(items[2].label, wide("Mute bubbles"));
+        prefs.show_activity = false;
+        let items = tray_items(&prefs, false, "Pip", true);
+        assert_eq!(items[0].cmd, Open);
+        assert_eq!(items[1].label, wide("Show pet"));
+        assert_eq!(items[3].label, wide("Unmute bubbles"));
+        assert!(commands(&items).contains(&Bring));
+    }
+
+    #[test]
+    fn windows_native_menu_counts_and_ids() {
+        for scale in [1., 1.5, 2.] {
             unsafe {
-                let mut ctx = Context::new(theme, scale);
-                let menu = ctx.make(tray_items(&prefs, true, &updater));
-                assert!(!menu.is_null());
-                assert_eq!(GetMenuItemCount(menu), 10);
-                assert_eq!(GetMenuItemID(menu, 3), Visibility as u32);
-                assert_eq!(GetMenuItemID(menu, 9), Quit as u32);
-                let sub = GetSubMenu(menu, 8);
-                assert!(!sub.is_null());
-                assert_eq!(GetMenuItemCount(sub), 4);
-                assert_eq!(GetMenuItemID(sub, 1), Check as u32);
-                assert_eq!(GetMenuItemID(sub, 3), Auto as u32);
-                let mut info = MENUITEMINFOW {
-                    cbSize: size_of::<MENUITEMINFOW>() as u32,
-                    fMask: MIIM_DATA | MIIM_STATE | MIIM_FTYPE,
-                    ..Default::default()
-                };
-                assert_ne!(GetMenuItemInfoW(sub, 0, 1, &mut info), 0);
-                assert_ne!(info.fState & MFS_DISABLED, 0);
-                assert_ne!(info.fType & MFT_OWNERDRAW, 0);
-                assert_ne!(GetMenuItemInfoW(sub, 3, 1, &mut info), 0);
-                let mut measure = MEASUREITEMSTRUCT {
-                    CtlType: ODT_MENU,
-                    itemData: info.dwItemData,
-                    ..Default::default()
-                };
-                let bg = colorref(ctx.colors.mint);
-                ACTIVE.with(|x| x.replace(Some(ctx)));
-                assert_eq!(
-                    SendMessageW(owner.0, WM_MEASUREITEM, 0, &mut measure as *mut _ as isize),
-                    1
-                );
-                assert_eq!(measure.itemHeight, (25. * scale).round() as u32);
-                assert!(measure.itemWidth > 80);
-                let screen = GetDC(null_mut());
-                let dc = CreateCompatibleDC(screen);
-                let rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: measure.itemWidth as i32,
-                    bottom: measure.itemHeight as i32,
-                };
-                let bmp = CreateCompatibleBitmap(screen, rect.right, rect.bottom);
-                let old = SelectObject(dc, bmp);
-                let mut paint = DRAWITEMSTRUCT {
-                    CtlType: ODT_MENU,
-                    itemData: info.dwItemData,
-                    itemState: ODS_SELECTED,
-                    hDC: dc,
-                    rcItem: rect,
-                    ..Default::default()
-                };
-                assert_eq!(
-                    SendMessageW(owner.0, WM_DRAWITEM, 0, &mut paint as *mut _ as isize),
-                    1
-                );
-                assert_eq!(GetPixel(dc, 1, 1), bg);
-                SelectObject(dc, old);
-                DeleteObject(bmp);
-                DeleteDC(dc);
-                ReleaseDC(null_mut(), screen);
-                DestroyMenu(menu);
-                ACTIVE.with(|x| x.take());
+                let mut ctx = Context::new(Palette::new(true), scale);
+                let items = tray_items(&Preferences::default(), true, "Pip", false);
+                let root = ctx.make(items);
+                assert!(!root.is_null());
+                assert_eq!(GetMenuItemCount(root), 5);
+                assert_eq!(GetMenuItemID(root, 0), Visibility as u32);
+                assert_eq!(GetMenuItemID(root, 3), Open as u32);
+                assert_eq!(GetMenuItemID(root, 4), Quit as u32);
+                DestroyMenu(root);
             }
         }
-    }
-    #[test]
-    fn tray_commands_and_updates() {
-        let mut p = Preferences::default();
-        let mut u = Updater::new("", std::path::Path::new("."), null_mut(), 0);
-        assert!(u.startup(true, 0).is_none());
-        let items = tray_items(&p, true, &u);
-        assert!(items[4].checked && items[5].checked);
-        assert_eq!(items[8].cmd, Updates);
-        assert!(!items[8].children[0].enabled);
-        assert!(items[8].children.last().unwrap().checked);
-        p.auto_update = false;
-        let items = tray_items(&p, false, &u);
-        assert!(!items[8].children.last().unwrap().checked);
-        assert_eq!(items[3].label, wide("Show pet"));
-        assert_eq!(items[9].cmd, Quit);
     }
 }

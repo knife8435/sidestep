@@ -82,6 +82,8 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
     }
     if agent == "claude" {
         expected.push(("StopFailure", "failed"));
+    } else if agent == "codex" {
+        expected.extend(sidestep_core::codex::EVENTS.map(|event| (event, CODEX_DETAIL)));
     }
     assert_eq!(event.as_object().unwrap().len(), expected.len());
     for (name, state) in expected {
@@ -93,7 +95,7 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
         }
         assert_eq!(hook["type"], "command");
         assert_eq!(hook["timeout"], 3);
-        if direct || (agent == "codex" && name == "Stop") {
+        if direct || (agent == "codex" && (name == "Stop" || state == CODEX_DETAIL)) {
             assert!(hook.get("async").is_none());
         } else {
             assert_eq!(hook["async"], true);
@@ -112,10 +114,12 @@ fn mappings(contents: &str, agent: &str, exe: &Path) {
             } else {
                 format!("\"{exe}\"")
             };
-            assert_eq!(
-                hook["command"],
-                format!("{program} --signal {agent} {state}")
-            );
+            let args = if state == CODEX_DETAIL {
+                CODEX_DETAIL.into()
+            } else {
+                format!("--signal {agent} {state}")
+            };
+            assert_eq!(hook["command"], format!("{program} {args}"));
             assert!(hook.get("args").is_none());
         }
     }
@@ -133,35 +137,74 @@ fn codex_command_runs_in_windows_shells() {
     // where.exe echoes each argument that names a file in our temporary
     // directory. It cannot signal the user's running Sidestep instance.
     fs::copy(system.join("where.exe"), &f.exe).unwrap();
-    let args = ["--signal", "codex", "working"];
-    for arg in args {
+    let base_args = ["--signal", "codex", "working"];
+    for arg in base_args.into_iter().chain([CODEX_DETAIL]) {
         fs::write(f.root.join(arg), []).unwrap();
     }
     change("codex", &f.path, &f.exe, true).unwrap();
     let config: Value = serde_json::from_str(&f.contents()).unwrap();
-    let line = config["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap();
-    let mut cmd = Command::new(system.join("cmd.exe"));
-    cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
-    let mut ps = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
-    ps.args(["-NoProfile", "-NonInteractive", "-Command", line]);
-    for shell in [&mut cmd, &mut ps] {
-        let output = shell
-            .current_dir(&f.root)
-            .env("PATH", &f.root)
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
+    for (event, args) in [
+        ("UserPromptSubmit", base_args.as_slice()),
+        ("PostModelRequest", [CODEX_DETAIL].as_slice()),
+    ] {
+        let line = config["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
             .unwrap();
-        assert!(output.status.success(), "{shell:?}: {output:?}");
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for arg in args {
-            assert!(
-                stdout.lines().any(|s| s.ends_with(arg)),
-                "{shell:?}: {output:?}"
-            );
+        let mut cmd = Command::new(system.join("cmd.exe"));
+        cmd.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
+        let mut ps = Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+        ps.args(["-NoProfile", "-NonInteractive", "-Command", line]);
+        for shell in [&mut cmd, &mut ps] {
+            let output = shell
+                .current_dir(&f.root)
+                .env("PATH", &f.root)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{shell:?}: {output:?}");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for arg in args {
+                assert!(
+                    stdout.lines().any(|s| s.ends_with(arg)),
+                    "{shell:?}: {output:?}"
+                );
+            }
         }
     }
+}
+
+#[test]
+fn codex_details_preserve_existing_commands_and_user_settings() {
+    let f = Fixture::new();
+    let path = executable("codex", &f.exe).unwrap();
+    let hooks = events("codex")
+        .iter()
+        .map(|(name, state)| format!("  \"{name}\" : [ {} ]", entry("codex", &path, state)))
+        .collect::<Vec<_>>()
+        .join(",\r\n");
+    let original = format!("\u{feff}{{ \"custom\":false, \"hooks\":{{\r\n{hooks}\r\n}} }}\r\n");
+    f.write(&original);
+    assert!(connected("codex", &f.path, &f.exe));
+    assert!(!codex_details(&f.path, &f.exe));
+    assert_eq!(f.contents(), original);
+    change_codex_details(&f.path, &f.exe, true).unwrap();
+    assert!(codex_details(&f.path, &f.exe));
+    let added = f.contents();
+    assert!(added.contains(&hooks));
+    assert_eq!(f.backups(), vec![original.as_bytes()]);
+    let group = serde_json::from_str::<Value>(added.trim_start_matches('\u{feff}')).unwrap();
+    for event in sidestep_core::codex::EVENTS {
+        assert_eq!(
+            group["hooks"][event][0]["hooks"][0]["command"],
+            command("codex", &path, CODEX_DETAIL)
+        );
+    }
+    change_codex_details(&f.path, &f.exe, true).unwrap();
+    assert_eq!(f.contents(), added);
+    change_codex_details(&f.path, &f.exe, false).unwrap();
+    assert!(connected("codex", &f.path, &f.exe));
+    assert!(!codex_details(&f.path, &f.exe));
+    assert_eq!(f.contents(), original);
 }
 
 #[test]

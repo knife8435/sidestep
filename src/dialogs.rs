@@ -1,5 +1,6 @@
 //! Native pickers and explicit opt-in confirmations.
 use crate::native::wide;
+use sidestep_core::i18n::{self, tr};
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, ptr::null};
 use windows_sys::{
     core::w,
@@ -11,7 +12,7 @@ use windows_sys::{
 };
 
 pub fn message(hwnd: HWND, title: &str, body: &str, flags: u32) -> bool {
-    unsafe { MessageBoxW(hwnd, wide(body).as_ptr(), wide(title).as_ptr(), flags) == IDYES }
+    unsafe { MessageBoxW(hwnd, wide(body).as_ptr(), wide(tr(title)).as_ptr(), flags) == IDYES }
 }
 pub fn confirm(hwnd: HWND, title: &str, body: &str) -> bool {
     message(
@@ -36,11 +37,17 @@ pub fn petdex(hwnd: HWND) -> bool {
 }
 pub fn files(hwnd: HWND) -> Vec<PathBuf> {
     let mut buffer = vec![0u16; 65536];
-    let filter=wide("Pet packs\0*.zip;*.pet;*.json;*.webp;*.png;*.gif\0ZIP packs\0*.zip;*.pet\0Pack manifests\0*.json\0Sprite sheets and animations\0*.png;*.webp;*.gif\0");
+    let title = wide(tr("Import a pet pack"));
+    let filter = filters(&[
+        ("Pet packs", "*.zip;*.pet;*.json;*.webp;*.png;*.gif"),
+        ("ZIP packs", "*.zip;*.pet"),
+        ("Pack manifests", "*.json"),
+        ("Sprite sheets and animations", "*.png;*.webp;*.gif"),
+    ]);
     let mut picker = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrTitle: w!("Import a pet pack"),
+        lpstrTitle: title.as_ptr(),
         lpstrFilter: filter.as_ptr(),
         nFilterIndex: 1,
         lpstrFile: buffer.as_mut_ptr(),
@@ -71,13 +78,28 @@ pub fn files(hwnd: HWND) -> Vec<PathBuf> {
         files
     }
 }
+fn filters(entries: &[(&str, &str)]) -> Vec<u16> {
+    entries
+        .iter()
+        .flat_map(|(label, pattern)| {
+            tr(label)
+                .encode_utf16()
+                .chain([0])
+                .chain(pattern.encode_utf16())
+                .chain([0])
+        })
+        .chain([0])
+        .collect()
+}
 pub fn executable(hwnd: HWND) -> Option<String> {
     let mut buffer = vec![0u16; 32_768];
+    let title = wide(tr("Choose an application to hide Sidestep over"));
+    let filter = filters(&[("Applications", "*.exe")]);
     let mut picker = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: hwnd,
-        lpstrTitle: w!("Choose an application to hide Sidestep over"),
-        lpstrFilter: w!("Applications\0*.exe\0"),
+        lpstrTitle: title.as_ptr(),
+        lpstrFilter: filter.as_ptr(),
         nFilterIndex: 1,
         lpstrFile: buffer.as_mut_ptr(),
         nMaxFile: buffer.len() as u32,
@@ -93,10 +115,13 @@ pub fn executable(hwnd: HWND) -> Option<String> {
     Some(leaf.to_owned())
 }
 pub fn folder(hwnd: HWND) -> Option<PathBuf> {
+    let title = wide(tr(
+        "Choose a pet pack, sprite sheet folder or PNG frame folder.",
+    ));
     let picker = BROWSEINFOW {
         hwndOwner: hwnd,
         ulFlags: BIF_NEWDIALOGSTYLE | BIF_RETURNONLYFSDIRS | BIF_NONEWFOLDERBUTTON,
-        lpszTitle: w!("Choose a pet pack, sprite sheet folder or PNG frame folder."),
+        lpszTitle: title.as_ptr(),
         ..Default::default()
     };
     unsafe {
@@ -191,11 +216,12 @@ pub fn copy(hwnd: HWND, content: &str) -> bool {
 pub fn show_other(hwnd: HWND, endpoint: &str) -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
     let cmd = format!("\"{}\" --signal other working", exe.display());
-    let msg=format!("Any local tool can send a status. Use this command from its Windows hook or script.\r\n\r\n{cmd}\r\n\r\n\
+    let example = r#"{"source":"other","state":"thinking","ttl_seconds":5}"#;
+    let msg=i18n::format("Any local tool can send a status. Use this command from its Windows hook or script.\r\n\r\n{cmd}\r\n\r\n\
         Replace “other” with codex, claude, antigravity, gemini, cursor, opencode, copilot, windsurf or aider.\r\n\r\n\
         The final word can be working, reading, editing, running, searching, delegating, thinking, reviewing, needs_approval, interrupted, flee, done, error or idle.\r\n\r\n\
-        For HTTP, turn on Local API and POST JSON to {endpoint}\r\n{{\"source\":\"other\",\"state\":\"thinking\",\"ttl_seconds\":5}}\r\n\r\n\
-        Copy the example command to the clipboard?");
+        For HTTP, turn on Local API and POST JSON to {endpoint}\r\n{example}\r\n\r\n\
+        Copy the example command to the clipboard?", &[("cmd", &cmd), ("endpoint", endpoint), ("example", example)]);
     message(
         hwnd,
         "Connect another tool",
@@ -205,8 +231,8 @@ pub fn show_other(hwnd: HWND, endpoint: &str) -> Option<bool> {
     .then(|| copy(hwnd, &cmd))
 }
 pub fn help(hwnd: HWND) {
-    message(hwnd,"Import a pet","Drop a ZIP, pack folder, animated GIF or WebP, or a folder of PNG frames on this window. You can also pick a manifest or an 8 × 9 or 8 × 11 PNG or WebP sheet.\r\n\r\n\
+    message(hwnd,"Import a pet",tr("Drop a ZIP, pack folder, animated GIF or WebP, or a folder of PNG frames on this window. You can also pick a manifest or an 8 × 9 or 8 × 11 PNG or WebP sheet.\r\n\r\n\
         To import from Petdex, copy the pet page address, then choose Import → Paste Petdex link. You can also import the downloaded ZIP.\r\n\r\n\
         Codex and Petdex use pet.json. Claude Code community packs from CodePets use pack.json and one or more sheets. Account-bound buddies need a separate sprite export.\r\n\r\n\
-        Sidestep only keeps the manifest and sprite images. Your originals stay in place.",MB_OK|MB_ICONINFORMATION);
+        Sidestep only keeps the manifest and sprite images. Your originals stay in place."),MB_OK|MB_ICONINFORMATION);
 }

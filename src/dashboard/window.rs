@@ -1,6 +1,6 @@
 use super::{
     controls::{
-        Control, Control::*, DesktopSection, Number, Page, Ui, H, SAMPLES, SCENE, THEMES, W,
+        Control, Control::*, Edit, Number, Page, Ui, H, SAMPLES, SCENE, SIDEBAR, THEMES, W,
     },
     drop_target,
     ink::{dimensions, Painter},
@@ -11,6 +11,11 @@ use super::{
 use crate::{
     motion::{Motion, State},
     sprites::{Book, Frame, Playback},
+};
+use sidestep_core::{
+    colors::parse_hex,
+    config::BubbleDuration as DurationMode,
+    i18n::{self, tr},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -80,6 +85,7 @@ pub struct Panel {
     preview: RefCell<Preview>,
     editor: RefCell<Option<Editor>>,
     tooltip: Option<Tooltip>,
+    last_announcement: RefCell<Option<(Control, String)>>,
     thumb: RefCell<Option<Receiver<Thumb>>>,
     drops: Receiver<Vec<PathBuf>>,
     registered: bool,
@@ -165,9 +171,9 @@ impl Panel {
                 null(),
             );
             if hwnd.is_null() {
-                return Err(format!(
-                    "Could not open settings. {}",
-                    std::io::Error::last_os_error()
+                return Err(i18n::format(
+                    "Could not open settings. {error}",
+                    &[("error", &std::io::Error::last_os_error().to_string())],
                 ));
             }
             let corners = DWMWCP_ROUND;
@@ -191,10 +197,12 @@ impl Panel {
                 preview: RefCell::new(Preview::new()),
                 editor: RefCell::default(),
                 tooltip: Some(Tooltip::new(hwnd)),
+                last_announcement: RefCell::default(),
                 thumb: RefCell::default(),
                 drops,
                 registered,
             });
+            panel.ui.borrow_mut().preview_scale = scale;
             panel.ui.borrow_mut().layout();
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&panel) as isize);
             Ok(panel)
@@ -269,6 +277,21 @@ impl Panel {
         }
     }
 
+    fn announce_focus(&self) {
+        let label = {
+            let ui = self.ui.borrow();
+            ui.focus.map(|id| (id, ui.focus_label(id)))
+        };
+        if *self.last_announcement.borrow() == label {
+            return;
+        }
+        self.last_announcement.replace(label.clone());
+        // UIA can call back into the window. Drop all Ui borrows first.
+        if let Some((_, label)) = label {
+            super::native::announce_focus(self.hwnd, &label);
+        }
+    }
+
     pub fn notify(&self, text: &str, warning: bool) {
         {
             let mut ui = self.ui.borrow_mut();
@@ -289,7 +312,13 @@ impl Panel {
     fn theme(&self) {
         let colors = {
             let mut ui = self.ui.borrow_mut();
-            let colors = Palette::with_contrast(is_dark(&ui.view.theme), ui.view.contrast);
+            let colors = Palette::resolve(
+                &ui.view.theme,
+                is_dark(&ui.view.theme),
+                &ui.view.custom_colors,
+                ui.view.theme_sample,
+                ui.view.contrast,
+            );
             ui.colors = colors;
             ui.sync_bubble();
             colors
@@ -309,7 +338,11 @@ impl Panel {
         let restyle;
         {
             let mut ui = self.ui.borrow_mut();
-            restyle = view.theme != ui.view.theme || view.contrast != ui.view.contrast;
+            restyle = view.theme != ui.view.theme
+                || view.contrast != ui.view.contrast
+                || view.theme_sample != ui.view.theme_sample
+                || view.custom_colors != ui.view.custom_colors;
+            let opacity = view.pet_opacity != ui.view.pet_opacity;
             let selected = view.selected != ui.view.selected;
             let list = ui
                 .view
@@ -320,13 +353,17 @@ impl Panel {
             let refresh = selected
                 || ui.view.labels != view.labels
                 || ui.view.speech_bubbles != view.speech_bubbles
-                || ui.view.activity.as_ref().map(|a| a.order)
-                    != view.activity.as_ref().map(|a| a.order);
+                || ui.view.language != view.language
+                || ui.view.bubble_activity.as_ref().map(|a| a.order)
+                    != view.bubble_activity.as_ref().map(|a| a.order);
             ui.view = view;
             if selected {
                 ui.idle = None;
                 ui.current = None;
                 ui.sprite_color = None;
+            }
+            if opacity || selected {
+                ui.sync_preview_opacity();
             }
             if refresh && !restyle {
                 ui.sync_bubble();
@@ -345,6 +382,7 @@ impl Panel {
         }
         if self.is_open() {
             self.request_thumb();
+            self.announce_focus();
         }
         self.invalidate();
     }
@@ -363,15 +401,6 @@ impl Panel {
         let mut ui = self.ui.borrow_mut();
         ui.app_rule_page = ui.app_rule_page.saturating_add_signed(amount as isize);
         ui.layout();
-        if let Some(focus @ (AppRulesPrevious | AppRulesNext)) = ui.focus {
-            if ui.area(focus).is_none() {
-                ui.focus = Some(if focus == AppRulesPrevious {
-                    AppRulesNext
-                } else {
-                    AppRulesPrevious
-                });
-            }
-        }
         drop(ui);
         self.invalidate();
     }
@@ -430,7 +459,7 @@ impl Panel {
     }
 
     pub fn preview(&self, book: &Book, now: u64, dt: f64, reduced_motion: bool) -> bool {
-        if unsafe { IsIconic(self.hwnd) } != 0 {
+        if !self.is_open() {
             return false;
         }
         let mut at = cursor();
@@ -439,6 +468,9 @@ impl Panel {
         };
         let mouse = self.map(at);
         let mut ui = self.ui.borrow_mut();
+        if ui.page == Page::Behavior {
+            return false;
+        }
         let mut demo = self.preview.borrow_mut();
         if ui.view.dodge && !reduced_motion {
             let (x, y) = if demo.until.is_some_and(|end| Instant::now() < end) {
@@ -491,6 +523,7 @@ impl Panel {
         }
         if changed {
             ui.current = Some(frame.clone());
+            ui.sync_preview_opacity();
             let color = frame.sprite_color();
             if color != ui.sprite_color {
                 ui.sprite_color = color;
@@ -506,13 +539,16 @@ impl Panel {
 
     fn map(&self, p: POINT) -> (i32, i32) {
         let scale = self.scale.get();
-        ((p.x as f32 / scale) as i32, (p.y as f32 / scale) as i32)
+        (
+            (p.x as f32 / scale) as i32 - SIDEBAR,
+            (p.y as f32 / scale) as i32,
+        )
     }
 
     fn screen(&self, x: i32, y: i32) -> (i32, i32) {
         let scale = self.scale.get();
         let mut p = POINT {
-            x: (x as f32 * scale) as i32,
+            x: ((x + SIDEBAR) as f32 * scale) as i32,
             y: (y as f32 * scale) as i32,
         };
         unsafe {
@@ -523,7 +559,11 @@ impl Panel {
 
     fn relocate(&self, p: POINT, dpi: Option<u32>) {
         let (area, scale) = monitor(p, dpi);
-        self.scale.set(scale);
+        if self.scale.replace(scale) != scale {
+            let mut ui = self.ui.borrow_mut();
+            ui.preview_scale = scale;
+            ui.sync_bubble();
+        }
         let (w, h) = dimensions(scale);
         unsafe {
             SetWindowPos(
@@ -538,7 +578,7 @@ impl Panel {
         }
         let editing = self.ui.borrow().editing;
         if let (Some(editor), Some(n)) = (self.editor.borrow().as_ref(), editing) {
-            editor.layout(n.badge(), scale);
+            editor.layout(n.bounds(), scale);
         }
         self.invalidate();
     }
@@ -556,7 +596,7 @@ impl Panel {
         else {
             return;
         };
-        if painter.render(&ui, scale, partial) {
+        if painter.render(&ui, scale, partial && ui.page != Page::Behavior) {
             painter.present(dc);
         }
     }
@@ -565,22 +605,28 @@ impl Panel {
         self.editor.borrow().as_ref().map(|e| e.hwnd)
     }
 
-    fn begin_edit(&self, n: Number) {
+    fn begin_edit(&self, edit: Edit) {
         self.finish_edit(true);
         let value = {
             let ui = self.ui.borrow();
-            n.display(n.value(&ui.view), ui.separator)
+            match edit {
+                Edit::Number(n) => n.display(n.value(&ui.view), ui.separator),
+                Edit::Color(i) => ui.view.custom_colors.input(i).into(),
+            }
         };
-        let Some(editor) = Editor::new(self.hwnd, &value, n.badge(), self.scale.get()) else {
-            self.notify("Could not open the value editor.", true);
+        let Some(editor) = Editor::new(self.hwnd, &value, edit.bounds(), self.scale.get()) else {
+            self.notify(tr("Could not open the value editor."), true);
             return;
         };
         let hwnd = editor.hwnd;
         self.editor.replace(Some(editor));
         {
             let mut ui = self.ui.borrow_mut();
-            ui.editing = Some(n);
-            ui.focus = Some(Badge(n));
+            ui.editing = Some(edit);
+            ui.focus = Some(match edit {
+                Edit::Number(n) => Badge(n),
+                Edit::Color(i) => CustomColor(i),
+            });
         }
         Editor::show(hwnd);
         self.invalidate();
@@ -590,21 +636,32 @@ impl Panel {
         let Some(editor) = self.editor.take() else {
             return;
         };
-        let number = self.ui.borrow_mut().editing.take();
-        let text = editor.text();
+        let edit = self.ui.borrow_mut().editing.take();
+        let input = editor.text();
         drop(editor);
-        if let (true, Some(n)) = (apply, number) {
-            let sep = self.ui.borrow().separator;
-            if let Some(value) = n.parse(&text, sep) {
-                self.set_number(n, value, true);
-            } else {
-                self.notify(
-                    &format!(
-                        "Enter a number from {}. The previous value was kept.",
-                        n.range(sep)
-                    ),
-                    true,
-                );
+        if apply {
+            match edit {
+                Some(Edit::Number(n)) => {
+                    let sep = self.ui.borrow().separator;
+                    if let Some(value) = n.parse(&input, sep) {
+                        self.set_number(n, value, true);
+                    } else {
+                        self.notify(
+                            &i18n::format(
+                                "Enter a number from {range}. The previous value was kept.",
+                                &[("range", &n.range(sep))],
+                            ),
+                            true,
+                        );
+                    }
+                }
+                Some(Edit::Color(i)) if input.trim().is_empty() || parse_hex(&input).is_some() => {
+                    self.emit(Action::SetCustomColor(i, input));
+                }
+                Some(Edit::Color(_)) => {
+                    self.notify(tr("Enter a six-digit hex color, such as #206A5A."), true)
+                }
+                None => {}
             }
         }
         self.invalidate();
@@ -622,7 +679,14 @@ impl Panel {
                 Number::Delay => ui.view.delay = value,
                 Number::Size => ui.view.size = value,
                 Number::Port => {} // Host must bind successfully before showing the new port.
-                Number::Opacity => ui.view.pet_opacity = value.clamp(35, 100),
+                Number::Opacity => {
+                    ui.view.pet_opacity = value.clamp(35, 100);
+                    // The next host sync sees this optimistic value as already
+                    // applied. Static and reduced-motion pets may never advance.
+                    if changed {
+                        ui.sync_preview_opacity();
+                    }
+                }
             }
             changed
         };
@@ -702,21 +766,13 @@ impl Panel {
                 {
                     let mut ui = self.ui.borrow_mut();
                     ui.page = page;
+                    ui.recording = None;
                     ui.layout();
                 }
                 self.notify("", false);
-                if page == Page::Agents {
+                if page == Page::Harnesses {
                     self.emit(Action::ReadLinks);
                 }
-            }
-            Section(section) => {
-                let mut ui = self.ui.borrow_mut();
-                ui.desktop_section = section;
-                ui.recording = None;
-                ui.layout();
-                drop(ui);
-                self.notify("", false);
-                self.invalidate();
             }
             Minimize => unsafe {
                 ShowWindow(self.hwnd, SW_MINIMIZE);
@@ -755,7 +811,7 @@ impl Panel {
                 self.emit(Action::Refresh);
             }
             Dodge => self.emit(Action::ToggleDodge),
-            Badge(n) => self.begin_edit(n),
+            Badge(n) => self.begin_edit(Edit::Number(n)),
             Track(_) => {}
             Dock(d) => self.emit(Action::Dock(d)),
             Fullscreen => self.emit(Action::ToggleFullscreen),
@@ -763,6 +819,8 @@ impl Panel {
             BatterySaver => self.emit(Action::ToggleBatterySaver),
             ReducedMotion => self.emit(Action::ToggleReducedMotion),
             HighContrast => self.emit(Action::ToggleHighContrast),
+            SummonPause => self.emit(Action::CycleSummonPause),
+            AppRules => self.emit(Action::ToggleAppRules),
             AddAppRule => self.emit(Action::AddAppRule),
             AppRulesPrevious => self.page_app_rules(-1),
             AppRulesNext => self.page_app_rules(1),
@@ -800,6 +858,28 @@ impl Panel {
             Notice => self.notify("", false),
             Startup => self.emit(Action::ToggleStartup),
             Theme(i) => self.emit(Action::Theme(THEMES[i])),
+            Language => {
+                let ui = self.ui.borrow();
+                let codes: Vec<_> = i18n::languages().map(|(id, _)| id).collect();
+                let index = codes
+                    .iter()
+                    .position(|&code| code == i18n::selected_id(&ui.view.language))
+                    .unwrap_or(0);
+                self.emit(Action::Language(codes[(index + 1) % codes.len()]));
+            }
+            CustomColor(i) => self.begin_edit(Edit::Color(i)),
+            ResetColors => self.emit(Action::ResetColors),
+            BubbleDuration => {
+                let current = self.ui.borrow().view.bubble_duration;
+                let all = DurationMode::ALL;
+                let index = all.iter().position(|&mode| mode == current).unwrap_or(0);
+                self.emit(Action::SetBubbleDuration(all[(index + 1) % all.len()]));
+            }
+            CodexDetails => self.emit(Action::AddCodexDetails),
+            WorkTimeout => self.emit(Action::CycleWorkTimeout),
+            CheckUpdates => self.emit(Action::CheckUpdates),
+            UpdateAction => self.emit(Action::DownloadUpdate),
+            AutoUpdate => self.emit(Action::ToggleAutoUpdate),
             Quit => self.emit(Action::Quit),
         }
     }
@@ -823,6 +903,23 @@ impl Panel {
         let Some(id) = focus else { return false };
         if self.ui.borrow().area(id).is_none() {
             return false;
+        }
+        if let Tab(page) = id {
+            let pages = Page::ALL;
+            let index = pages.iter().position(|p| *p == page).unwrap_or(0);
+            let next = match key {
+                VK_UP => (index + pages.len() - 1) % pages.len(),
+                VK_DOWN => (index + 1) % pages.len(),
+                VK_HOME => 0,
+                VK_END => pages.len() - 1,
+                _ => index,
+            };
+            if next != index {
+                let tab = Tab(pages[next]);
+                self.ui.borrow_mut().focus = Some(tab);
+                self.activate(tab);
+                return true;
+            }
         }
         if let Track(n) = id {
             let (_, _, lo, hi, step, _) = n.spec();
@@ -854,12 +951,9 @@ impl Panel {
         let direction = ((w >> 16) as i16).signum() as i32;
         let over_app_rules = {
             let ui = self.ui.borrow();
-            ui.page == Page::Desktop
-                && ui.desktop_section == DesktopSection::AppRules
-                && (406..737).contains(&p.0)
-                && (183..477).contains(&p.1)
+            ui.page == Page::Rules && (406..737).contains(&p.0) && (183..477).contains(&p.1)
         };
-        if p.0 < 365 && (272..490).contains(&p.1) {
+        if self.ui.borrow().page == Page::Pet && p.0 < 365 && (272..490).contains(&p.1) {
             self.scroll(-direction);
         } else if over_app_rules {
             self.page_app_rules(-direction);
@@ -874,6 +968,7 @@ impl Panel {
 
     fn mouse_down(&self, p: (i32, i32)) {
         self.finish_edit(true);
+        self.last_announcement.take();
         unsafe {
             SetFocus(self.hwnd);
         }
@@ -1036,8 +1131,10 @@ impl Panel {
                 );
             }
             WM_TIMER if w == NOTICE => self.notify("", false),
-            WM_KEYDOWN | WM_SYSKEYDOWN if self.record_key(w as u16, l & (1 << 30) != 0) => {}
-            WM_KEYDOWN if self.keyboard(w as u16) => {}
+            WM_KEYDOWN | WM_SYSKEYDOWN if self.record_key(w as u16, l & (1 << 30) != 0) => {
+                self.announce_focus()
+            }
+            WM_KEYDOWN if self.keyboard(w as u16) => self.announce_focus(),
             WM_ACTIVATE if w & 0xffff == WA_INACTIVE as usize => {
                 self.cancel_recording();
                 self.finish_edit(true);
@@ -1050,6 +1147,7 @@ impl Panel {
                 if w as u16 == VK_TAB {
                     self.keyboard(VK_TAB);
                 }
+                self.announce_focus();
             }
             BLUR if self.editor_hwnd() == Some(l as HWND) && GetFocus() != l as HWND => {
                 self.finish_edit(true)
@@ -1126,5 +1224,89 @@ impl std::ops::Drop for Panel {
             self.tooltip.take();
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_preview_repaints_on_opacity_drag_without_a_new_frame() {
+        let panel = Panel::new(null_mut(), null_mut(), 0).unwrap();
+        let mut view = View {
+            motion_reduced: true,
+            theme: "Light".into(),
+            pet_opacity: 100,
+            ..View::default()
+        };
+        panel.sync(view.clone());
+        panel.ui.borrow_mut().current = Some(Frame::new(1, 1, vec![16, 64, 192, 255]));
+        panel.set_number(Number::Opacity, 50, false);
+        view.pet_opacity = 50;
+        panel.sync(view);
+        let ui = panel.ui.borrow();
+        assert_eq!(
+            ui.opacity_frame.as_ref().unwrap().pixels.as_ref(),
+            &[8, 32, 96, 128]
+        );
+    }
+
+    #[test]
+    fn sidebar_arrows_select_pages_and_dynamic_controls_keep_focus() {
+        let panel = Panel::new(null_mut(), null_mut(), 0).unwrap();
+        panel.ui.borrow_mut().focus = Some(Tab(Page::Pet));
+        assert!(panel.keyboard(VK_UP));
+        assert_eq!(panel.ui.borrow().page, Page::System);
+        assert_eq!(panel.ui.borrow().focus, Some(Tab(Page::System)));
+        assert!(panel.keyboard(VK_DOWN));
+        assert_eq!(panel.ui.borrow().focus, Some(Tab(Page::Pet)));
+        assert!(panel.keyboard(VK_END));
+        assert_eq!(panel.ui.borrow().page, Page::System);
+        assert!(panel.keyboard(VK_HOME));
+        assert_eq!(panel.ui.borrow().page, Page::Pet);
+        let mut ui = panel.ui.borrow_mut();
+        ui.page = Page::Behavior;
+        ui.view.hotkeys[0] = "Ctrl+H".into();
+        ui.layout();
+        ui.focus = Some(Clear(0));
+        ui.view.hotkeys[0].clear();
+        ui.layout();
+        assert_eq!(ui.focus, Some(Shortcut(0)));
+    }
+
+    #[test]
+    fn active_pet_switch_invalidates_old_frames_swatches_and_theme() {
+        let panel = Panel::new(null_mut(), null_mut(), 0).unwrap();
+        let mut view = View {
+            theme: "Follow Sprite".into(),
+            theme_sample: Some(0xffbb0022),
+            selected: "first".into(),
+            pet_opacity: 65,
+            labels: true,
+            speech_bubbles: true,
+            bubble_activity: Some(crate::activity::Activity::idle()),
+            ..View::default()
+        };
+        panel.sync(view.clone());
+        let (first, bubble) = {
+            let mut ui = panel.ui.borrow_mut();
+            ui.current = Some(Frame::new(1, 1, vec![34, 0, 187, 255]));
+            ui.idle = ui.current.clone();
+            ui.sprite_color = view.theme_sample;
+            ui.sync_preview_opacity();
+            (
+                ui.colors.green,
+                ui.preview_bubble.as_ref().unwrap().pixels.clone(),
+            )
+        };
+        view.selected = "second".into();
+        view.theme_sample = Some(0xff0066aa);
+        panel.sync(view);
+        let ui = panel.ui.borrow();
+        assert!(ui.current.is_none() && ui.idle.is_none() && ui.opacity_frame.is_none());
+        assert!(ui.sprite_color.is_none());
+        assert_ne!(ui.colors.green, first);
+        assert_ne!(ui.preview_bubble.as_ref().unwrap().pixels, bubble);
     }
 }

@@ -2,8 +2,8 @@
 //! A reusable top-down BGRA back buffer avoids flicker. Only the landscape is
 //! repainted for an animation frame.
 
-use super::controls::{Rect, Ui, H, W};
-use crate::sprites::{meadow, Frame};
+use super::controls::{Rect, Ui, H, SIDEBAR, W};
+use crate::sprites::Frame;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -112,7 +112,9 @@ impl Format {
 
 impl Font {
     fn new(size: f32, weight: u8) -> Self {
-        let name = if weight == 1 {
+        let name = if weight == 3 {
+            w!("Consolas")
+        } else if weight == 1 {
             w!("Segoe UI Semibold")
         } else {
             w!("Segoe UI")
@@ -141,7 +143,6 @@ pub struct Painter {
     fonts: RefCell<HashMap<(u8, u8), Font>>,
     formats: [Format; 4],
     mark: Image,
-    meadow: Frame,
     pub pixels: Vec<u8>,
     pub width: i32,
     pub height: i32,
@@ -150,7 +151,6 @@ pub struct Painter {
 impl Painter {
     pub fn new(fallback_icon: HICON) -> Result<Self, String> {
         crate::sprites::startup()?;
-        let meadow = meadow()?;
         let mut mark = null_mut();
         unsafe {
             // Prefer the 64 px icon over a resized tray image.
@@ -177,7 +177,6 @@ impl Painter {
                 Format::new(gp::StringAlignmentFar, gp::StringFormatFlagsNoWrap),
                 Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsLineLimit),
             ],
-            meadow,
             mark: Image(mark.cast()),
             width: 0,
             height: 0,
@@ -224,6 +223,7 @@ impl Painter {
                 assets: self,
             };
             gp::GdipScaleWorldTransform(g, scale, scale, gp::MatrixOrderPrepend);
+            gp::GdipTranslateWorldTransform(g, SIDEBAR as f32, 0., gp::MatrixOrderPrepend);
             gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
             gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintClearTypeGridFit);
             gp::GdipSetInterpolationMode(g, gp::InterpolationModeHighQualityBicubic);
@@ -347,7 +347,7 @@ impl Ink<'_> {
         if !self.assets.mark.0.is_null() {
             unsafe {
                 gp::GdipSetInterpolationMode(self.g.0, gp::InterpolationModeNearestNeighbor);
-                gp::GdipDrawImageRectI(self.g.0, self.assets.mark.0, 24, 14, 35, 35);
+                gp::GdipDrawImageRectI(self.g.0, self.assets.mark.0, -116, 17, 28, 28);
             }
         }
     }
@@ -396,18 +396,45 @@ impl Ink<'_> {
         }
     }
 
-    pub fn landscape(&self, rect: Rect, preview: Option<&Frame>, bounds: Rect, pixel_art: bool) {
-        let Rect(x, y, w, h) = rect;
-        let clip = Path::rounded(x as f32, y as f32, w as f32, h as f32, 16.);
-        let mut state = 0;
+    /// Composite the bubble at the pixel size it was rasterized for.
+    pub fn frame_pixels(&self, frame: &Frame, x: i32, y: i32, scale: f32) {
+        let mut image = null_mut();
         unsafe {
-            gp::GdipSaveGraphics(self.g.0, &mut state);
-            gp::GdipSetClipPath(self.g.0, clip.0, gp::CombineModeIntersect);
-            self.frame(&self.assets.meadow, rect, true);
-            if let Some(frame) = preview {
-                self.frame(frame, bounds, pixel_art);
+            if gp::GdipCreateBitmapFromScan0(
+                frame.width,
+                frame.height,
+                4 * frame.width,
+                PARGB,
+                frame.pixels.as_ptr(),
+                &mut image,
+            ) != gp::Ok
+            {
+                return;
             }
-            gp::GdipRestoreGraphics(self.g.0, state);
+            let image = Image(image.cast());
+            let g = self.g.0;
+            let mut state = 0;
+            gp::GdipSaveGraphics(g, &mut state);
+            gp::GdipResetWorldTransform(g);
+            gp::GdipSetInterpolationMode(g, gp::InterpolationModeNearestNeighbor);
+            gp::GdipSetPixelOffsetMode(g, gp::PixelOffsetModeHalf);
+            gp::GdipDrawImageRectRectI(
+                g,
+                image.0,
+                ((x + SIDEBAR) as f32 * scale).round() as i32,
+                (y as f32 * scale).round() as i32,
+                frame.width,
+                frame.height,
+                0,
+                0,
+                frame.width,
+                frame.height,
+                gp::UnitPixel,
+                null(),
+                0,
+                null_mut(),
+            );
+            gp::GdipRestoreGraphics(g, state);
         }
     }
 
@@ -693,25 +720,57 @@ pub fn bubble_with_sprite_color(
     contrast: Option<crate::accessibility::ContrastColors>,
     pointer: impl FnOnce(i32, i32) -> (i32, bool),
 ) -> Option<Frame> {
+    render_bubble(active, sprite_color, scale, dark, contrast, pointer, false)
+}
+
+pub(super) fn render_bubble(
+    active: &crate::activity::Activity,
+    sprite_color: Option<u32>,
+    scale: f32,
+    dark: bool,
+    contrast: Option<crate::accessibility::ContrastColors>,
+    pointer: impl FnOnce(i32, i32) -> (i32, bool),
+    preview: bool,
+) -> Option<Frame> {
     use super::theme::{accent, Palette};
     if !scale.is_finite() || !(0.5..=8.).contains(&scale) {
         return None;
     }
     crate::sprites::startup().ok()?;
     let event = &active.event;
-    let (heading, message) = if event.detail.is_empty() {
-        (crate::activity::agent(&event.source), event.state.action)
+    let idle = event.state.id == "idle";
+    let heading = if idle {
+        String::new()
+    } else if event.detail.is_empty() {
+        crate::activity::agent(&event.source)
     } else {
-        (active.label.clone(), event.detail.as_str())
+        active.label.clone()
     };
     let title: Vec<_> = heading.encode_utf16().collect();
-    let body: Vec<_> = message.encode_utf16().collect();
-    let small = Font::new(12. * scale, 1);
-    let font = Font::new(14. * scale, 0);
+    let body: Vec<_> = active.bubble_message().encode_utf16().collect();
+    let px = |logical: f32| (logical * scale).round();
+    let small = Font::new(px(12.), 1);
+    let font = Font::new(px(if idle { 13. } else { 14. }), 0);
     let single = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsNoWrap);
     let wrap = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsLineLimit);
-    let pad = 14. * scale;
-    let (bounds, _) = surface(2, 2, |g| {
+    let body_format = if event.detail.is_empty() {
+        &single
+    } else {
+        &wrap
+    };
+    let pad = (14. * scale).floor();
+    let title_h = if idle { 0. } else { px(16.) };
+    let gap = if idle { 0. } else { px(2.) };
+    let top_pad = px(if preview {
+        6.
+    } else if idle {
+        7.
+    } else {
+        9.
+    });
+    let bottom_pad = top_pad;
+    let tail = px(9.);
+    let ((content, text_h), _) = surface(2, 2, |g| {
         let measure = |text: &[u16], font: &Font, format: &Format, width: f32| {
             let mut rect = gp::RectF::default();
             let layout = gp::RectF {
@@ -719,33 +778,36 @@ pub fn bubble_with_sprite_color(
                 Height: 500. * scale,
                 ..Default::default()
             };
-            unsafe {
-                gp::GdipMeasureString(
-                    g,
-                    text.as_ptr(),
-                    text.len() as i32,
-                    font.0,
-                    &layout,
-                    format.0,
-                    &mut rect,
-                    null_mut(),
-                    null_mut(),
-                );
+            if !text.is_empty() {
+                unsafe {
+                    gp::GdipMeasureString(
+                        g,
+                        text.as_ptr(),
+                        text.len() as i32,
+                        font.0,
+                        &layout,
+                        format.0,
+                        &mut rect,
+                        null_mut(),
+                        null_mut(),
+                    );
+                }
             }
             rect
         };
-        let title_w = measure(&title, &small, &single, 0.).Width + pad;
-        let body_w = measure(&body, &font, &single, 0.).Width;
-        let content = (title_w.max(body_w) + 3. * scale).clamp(84. * scale, 244. * scale);
-        let lines = measure(&body, &font, &wrap, content);
-        (
-            content,
-            (lines.Height + 2. * scale).clamp(21. * scale, 61. * scale),
-        )
+        let title_w = measure(&title, &small, &single, 0.).Width + px(13.);
+        let body_w = measure(&body, &font, &single, 0.).Width + if idle { px(13.) } else { 0. };
+        let content = (title_w.max(body_w) + px(3.))
+            .ceil()
+            .clamp(px(if idle { 58. } else { 90. }), (244. * scale).floor());
+        let lines = measure(&body, &font, body_format, content);
+        // The compact Settings scene leaves room for two lines alongside
+        // the agent name. Desktop bubbles can use the full three lines.
+        let max_height = px(if preview { 40. } else { 61. });
+        (content, lines.Height.ceil().clamp(px(19.), max_height))
     })?;
-    let (content, text_h) = bounds;
     let width = (content + 2. * pad).ceil() as i32;
-    let height = (text_h + 49. * scale).ceil() as i32;
+    let height = (top_pad + title_h + gap + text_h + bottom_pad + tail + 2. * px(1.)) as i32;
     let (tip, below) = pointer(width, height);
     let tip = (tip as f32).clamp(22. * scale, width as f32 - 22. * scale);
     let colors = Palette::new(dark);
@@ -763,8 +825,8 @@ pub fn bubble_with_sprite_color(
     let fallback = contrast.map_or(
         crate::sprite_color::BubblePalette {
             background: colors.card,
-            border: colors.border,
-            accent: state_accent,
+            border: crate::sprite_color::ensure_contrast(colors.border, colors.card, 3.),
+            accent: crate::sprite_color::ensure_contrast(state_accent, colors.card, 3.),
             text: colors.text,
             muted: colors.muted,
         },
@@ -776,11 +838,10 @@ pub fn bubble_with_sprite_color(
         gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
         gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintAntiAliasGridFit);
         let radius = 13. * scale;
-        let tail = 9. * scale;
-        let left = scale;
-        let right = width as f32 - scale;
-        let top = scale + if below { tail } else { 0. };
-        let bottom = height as f32 - scale - if below { 0. } else { tail };
+        let left = px(1.);
+        let right = width as f32 - left;
+        let top = left + if below { tail } else { 0. };
+        let bottom = height as f32 - left - if below { 0. } else { tail };
         let mut path = null_mut();
         gp::GdipCreatePath(gp::FillModeAlternate, &mut path);
         let path = Path(path);
@@ -804,43 +865,49 @@ pub fn bubble_with_sprite_color(
         gp::GdipClosePathFigure(path.0);
         gp::GdipFillPath(g, Brush::new(colors.background).0, path.0);
         gp::GdipDrawPath(g, Pen::new(colors.border, scale, true).0, path.0);
+        let dot = px(if idle { 5. } else { 6. });
+        let line_top = top + top_pad;
         gp::GdipFillEllipse(
             g,
-            Brush::new(colors.accent).0,
+            Brush::new(if idle { colors.muted } else { colors.accent }).0,
             pad,
-            top + 13. * scale,
-            7. * scale,
-            7. * scale,
+            (line_top + (if idle { text_h } else { title_h }) * 0.5 - dot * 0.5).round(),
+            dot,
+            dot,
         );
+        let indent = px(13.);
         let header = gp::RectF {
-            X: pad * 2.,
-            Y: top + 6. * scale,
-            Width: content - pad,
-            Height: 21. * scale,
+            X: pad + indent,
+            Y: line_top,
+            Width: content - indent,
+            Height: title_h,
         };
+        let body_indent = if idle { indent } else { 0. };
         let text = gp::RectF {
-            X: pad,
-            Y: top + 26. * scale,
-            Width: content,
+            X: pad + body_indent,
+            Y: line_top + title_h + gap,
+            Width: content - body_indent,
             Height: text_h,
         };
-        gp::GdipDrawString(
-            g,
-            title.as_ptr(),
-            title.len() as i32,
-            small.0,
-            &header,
-            single.0,
-            Brush::new(colors.muted).0,
-        );
+        if !idle {
+            gp::GdipDrawString(
+                g,
+                title.as_ptr(),
+                title.len() as i32,
+                small.0,
+                &header,
+                single.0,
+                Brush::new(colors.muted).0,
+            );
+        }
         gp::GdipDrawString(
             g,
             body.as_ptr(),
             body.len() as i32,
             font.0,
             &text,
-            wrap.0,
-            Brush::new(colors.text).0,
+            body_format.0,
+            Brush::new(if idle { colors.muted } else { colors.text }).0,
         );
     })?;
     Some(Frame::new(width, height, pixels))

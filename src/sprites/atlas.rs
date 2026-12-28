@@ -464,7 +464,7 @@ impl Output {
         };
         let original = self.book.clips.remove(existing).unwrap();
         let mut mirrored = Clip::new();
-        mirrored.ends.clone_from(&original.ends);
+        mirrored.cadence.clone_from(&original.cadence);
         for frame in &original.frames {
             self.reserve()?;
             let mut pixels = Vec::with_capacity(frame.pixels.len());

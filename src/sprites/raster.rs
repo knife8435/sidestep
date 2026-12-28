@@ -124,6 +124,7 @@ pub(super) fn png(data: &[u8]) -> Result<Image> {
     decode(data, Rect::size(width, height))
 }
 
+#[cfg(test)]
 pub(super) fn background(data: &[u8]) -> Result<Frame> {
     let img = png(data)?;
     Ok(Frame::new(img.size.w as i32, img.size.h as i32, img.bgra))

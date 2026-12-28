@@ -1,5 +1,6 @@
 use super::{theme::Palette, Action, View};
 use crate::sprites::Frame;
+use sidestep_core::i18n::{self, tr};
 use std::{collections::HashMap, ptr::null};
 use windows_sys::Win32::{
     Foundation::RECT,
@@ -7,10 +8,12 @@ use windows_sys::Win32::{
     UI::Input::KeyboardAndMouse::{MOD_ALT, MOD_CONTROL, MOD_SHIFT},
 };
 
-pub const W: i32 = 784;
+pub const SIDEBAR: i32 = 132;
+pub const CONTENT_W: i32 = 784;
+pub const W: i32 = SIDEBAR + CONTENT_W;
 pub const H: i32 = 558;
 pub const SCENE: Rect = Rect(24, 76, 336, 192);
-pub const THEMES: [&str; 3] = ["System", "Light", "Dark"];
+pub const THEMES: [&str; 5] = ["System", "Dark", "Light", "Custom", "Follow Sprite"];
 pub const SAMPLES: [&str; 4] = ["working", "editing", "needs_approval", "done"];
 pub const MODIFIERS: [(u32, &str); 3] = [
     (MOD_CONTROL, "Ctrl"),
@@ -21,16 +24,31 @@ pub const MODIFIERS: [(u32, &str); 3] = [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Page {
     Pet,
-    Agents,
-    Desktop,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DesktopSection {
-    #[default]
     Behavior,
+    Rules,
+    Harnesses,
     Accessibility,
-    AppRules,
+    System,
+}
+impl Page {
+    pub const ALL: [Self; 6] = [
+        Self::Pet,
+        Self::Behavior,
+        Self::Rules,
+        Self::Harnesses,
+        Self::Accessibility,
+        Self::System,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pet => "Pet",
+            Self::Behavior => "Behavior",
+            Self::Rules => "Rules",
+            Self::Harnesses => "Harnesses",
+            Self::Accessibility => "Accessibility",
+            Self::System => "System",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,9 +60,9 @@ impl Rect {
     }
     pub fn physical(self, scale: f32) -> RECT {
         RECT {
-            left: (self.0 as f32 * scale) as i32,
+            left: ((self.0 + SIDEBAR) as f32 * scale) as i32,
             top: (self.1 as f32 * scale) as i32,
-            right: ((self.0 + self.2) as f32 * scale).ceil() as i32,
+            right: ((self.0 + SIDEBAR + self.2) as f32 * scale).ceil() as i32,
             bottom: ((self.1 + self.3) as f32 * scale).ceil() as i32,
         }
     }
@@ -62,7 +80,7 @@ pub enum Number {
     Port,
     Opacity,
 }
-pub const SLIDERS: [Number; 4] = [Number::Space, Number::Speed, Number::Delay, Number::Size];
+pub const DODGE_SLIDERS: [Number; 3] = [Number::Space, Number::Speed, Number::Delay];
 
 pub fn decimal_separator() -> char {
     let mut buf = [0; 5];
@@ -103,22 +121,31 @@ impl Number {
             Self::Space => (145, "Trigger distance", 0, 160, 4, " px"),
             Self::Speed => (202, "Dodge speed", 50, 200, 5, "%"),
             Self::Delay => (259, "Return delay", 250, 6000, 250, " s"),
-            Self::Size => (329, "Pet size", 56, 280, 1, " px"),
+            Self::Size => (100, "Pet size", 56, 280, 1, " px"),
             Self::Port => (324, "Local API port", 1, 65535, 1, ""),
             Self::Opacity => (307, "Pet opacity", 35, 100, 1, "%"),
         }
     }
 
     pub fn badge(self) -> Rect {
-        if self == Self::Port {
-            Rect(605, 324, 74, 25)
-        } else {
-            Rect(660, self.spec().0, 76, 25)
+        match self {
+            Self::Port => Rect(605, 324, 74, 25),
+            Self::Space | Self::Speed | Self::Delay => Rect(284, self.spec().0, 76, 25),
+            _ => Rect(660, self.spec().0, 76, 25),
         }
     }
 
     pub fn track(self) -> Rect {
-        Rect(414, self.spec().0 + 25, 314, 28)
+        Rect(
+            if DODGE_SLIDERS.contains(&self) {
+                32
+            } else {
+                414
+            },
+            self.spec().0 + 25,
+            314,
+            28,
+        )
     }
 
     pub fn enabled(self, v: &View) -> bool {
@@ -159,9 +186,10 @@ impl Number {
     pub fn range(self, sep: char) -> String {
         let (_, _, lo, hi, _, suffix) = self.spec();
         format!(
-            "{}–{}{suffix}",
+            "{}–{}{}",
             self.display(lo, sep),
-            self.display(hi, sep)
+            self.display(hi, sep),
+            tr(suffix)
         )
     }
 
@@ -216,7 +244,6 @@ impl Number {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Control {
     Tab(Page),
-    Section(DesktopSection),
     Visible,
     Minimize,
     Close,
@@ -238,6 +265,8 @@ pub enum Control {
     BatterySaver,
     ReducedMotion,
     HighContrast,
+    SummonPause,
+    AppRules,
     AddAppRule,
     RemoveAppRule(usize),
     AppRulesPrevious,
@@ -257,6 +286,15 @@ pub enum Control {
     Notice,
     Startup,
     Theme(usize),
+    Language,
+    CustomColor(usize),
+    ResetColors,
+    BubbleDuration,
+    WorkTimeout,
+    CodexDetails,
+    CheckUpdates,
+    UpdateAction,
+    AutoUpdate,
     Quit,
     Done,
 }
@@ -272,12 +310,30 @@ pub fn app_rule_row(index_on_page: usize) -> Rect {
 
 /// Panel-local state independent of Win32. All hit boxes use the same logical
 /// coordinates as the artwork. Overlapping targets resolve front to back.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Edit {
+    Number(Number),
+    Color(usize),
+}
+
+impl Edit {
+    pub fn bounds(self) -> Rect {
+        match self {
+            Self::Number(n) => n.badge(),
+            Self::Color(i) => color_field(i),
+        }
+    }
+}
+
+pub fn color_field(i: usize) -> Rect {
+    Rect(632, 202 + i as i32 * 34, 104, 28)
+}
+
 pub struct Ui {
     pub view: View,
     pub colors: Palette,
     pub separator: char,
     pub page: Page,
-    pub desktop_section: DesktopSection,
     pub recording: Option<usize>,
     pub modifiers: u32,
     pub invalid_shortcut: bool,
@@ -288,11 +344,13 @@ pub struct Ui {
     pub hover: Option<Control>,
     pub pressed: Option<Control>,
     pub focus: Option<Control>,
-    pub editing: Option<Number>,
+    pub editing: Option<Edit>,
     pub drop_over: bool,
     pub thumbs: HashMap<String, Option<Frame>>,
     pub current: Option<Frame>,
     pub preview_bubble: Option<Frame>,
+    pub preview_scale: f32,
+    pub opacity_frame: Option<Frame>,
     /// Main visible-pixel color of the current preview frame.
     pub sprite_color: Option<u32>,
     pub idle: Option<Frame>,
@@ -308,7 +366,6 @@ impl Ui {
             colors: Palette::new(false),
             separator: decimal_separator(),
             page: Page::Pet,
-            desktop_section: DesktopSection::Behavior,
             recording: None,
             modifiers: 0,
             invalid_shortcut: false,
@@ -324,6 +381,8 @@ impl Ui {
             thumbs: HashMap::new(),
             current: None,
             preview_bubble: None,
+            preview_scale: 1.,
+            opacity_frame: None,
             sprite_color: None,
             idle: None,
             pixel_art: false,
@@ -345,24 +404,39 @@ impl Ui {
         }
     }
 
-    // The scene shows just the agent and action, as the compact label does.
-    // Render once per activity/style change, never in the animation loop.
+    pub fn sync_preview_opacity(&mut self) {
+        self.opacity_frame = self
+            .current
+            .as_ref()
+            .filter(|_| self.view.pet_opacity < 100)
+            .map(|frame| {
+                let opacity = self.view.pet_opacity.clamp(35, 100) as u16;
+                let pixels = frame
+                    .pixels
+                    .iter()
+                    .map(|&value| ((u16::from(value) * opacity + 50) / 100) as u8)
+                    .collect();
+                Frame::new(frame.width, frame.height, pixels)
+            });
+    }
+
+    // Rasterize text at the actual preview DPI and reuse it until the text,
+    // color or monitor changes.
     pub fn sync_bubble(&mut self) {
         self.preview_bubble = self
             .view
-            .activity
+            .bubble_activity
             .as_ref()
             .filter(|_| self.view.labels && self.view.speech_bubbles)
             .and_then(|active| {
-                let mut summary = active.clone();
-                summary.event.detail.clear();
-                super::bubble_with_sprite_color(
-                    &summary,
-                    self.sprite_color,
-                    2.,
+                super::ink::render_bubble(
+                    active,
+                    self.sprite_color.or(self.view.theme_sample),
+                    self.preview_scale,
                     self.colors.dark,
                     self.view.contrast,
                     |w, _| (w / 2, false),
+                    true,
                 )
             });
     }
@@ -377,124 +451,169 @@ impl Ui {
         let hits = &mut self.hits;
         hits.clear();
         let mut hit = |control, bounds| hits.push(Hit(control, bounds));
-        hit(Tab(Page::Pet), Rect(245, 15, 91, 34));
-        hit(Tab(Page::Agents), Rect(337, 15, 101, 34));
-        hit(Tab(Page::Desktop), Rect(439, 15, 104, 34));
+        for (i, page) in Page::ALL.into_iter().enumerate() {
+            hit(Tab(page), Rect(-120, 74 + i as i32 * 41, 108, 35));
+        }
         hit(Visible, Rect(554, 14, 106, 36));
         hit(Minimize, Rect(683, 14, 37, 36));
         hit(Close, Rect(729, 14, 37, 36));
-        hit(Scene, SCENE);
-        if self.scroll > 0 {
-            hit(Previous, Rect(178, 284, 26, 27));
+        if self.page != Page::Behavior {
+            hit(Scene, SCENE);
         }
-        if self.scroll + 2 < count {
-            hit(Next, Rect(208, 284, 26, 27));
-        }
-        hit(Import, Rect(251, 281, 109, 33));
-        for i in self.scroll..count.min(self.scroll + 2) {
-            let top = 325 + (i - self.scroll) as i32 * 58;
-            hit(Entry(i), Rect(24, top, 336, 53));
-            if self.view.pets[i].managed {
-                hit(Manage(i), Rect(320, top + 10, 32, 33));
+        if self.page == Page::Pet {
+            if self.scroll > 0 {
+                hit(Previous, Rect(178, 284, 26, 27));
             }
-        }
-        if count == 1 {
-            hit(Drop, Rect(24, 383, 336, 53));
-        }
-        hit(Petdex, Rect(23, 442, 122, 35));
-        hit(Refresh, Rect(251, 444, 109, 33));
-        if self.page == Page::Desktop {
-            for (section, x, width) in [
-                (DesktopSection::Behavior, 406, 104),
-                (DesktopSection::Accessibility, 512, 112),
-                (DesktopSection::AppRules, 626, 110),
-            ] {
-                hit(Section(section), Rect(x, 68, width, 32));
+            if self.scroll + 2 < count {
+                hit(Next, Rect(208, 284, 26, 27));
             }
-            match self.desktop_section {
-                DesktopSection::Behavior => {
-                    for (i, control) in [Fullscreen, HideCapture, BatterySaver]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        hit(control, Rect(689, 112 + 49 * i as i32, 52, 36));
+            hit(Import, Rect(251, 281, 109, 33));
+            for i in self.scroll..count.min(self.scroll + 2) {
+                let top = 325 + (i - self.scroll) as i32 * 58;
+                hit(Entry(i), Rect(24, top, 336, 53));
+                if self.view.pets[i].managed {
+                    hit(Manage(i), Rect(320, top + 10, 32, 33));
+                }
+            }
+            if count == 1 {
+                hit(Drop, Rect(24, 383, 336, 53));
+            }
+            hit(Petdex, Rect(23, 442, 122, 35));
+            hit(Refresh, Rect(251, 444, 109, 33));
+        }
+        match self.page {
+            Page::Behavior => {
+                hit(Dodge, Rect(312, 85, 52, 36));
+                for n in DODGE_SLIDERS {
+                    hit(Badge(n), n.badge());
+                    if n.enabled(&self.view) {
+                        hit(Track(n), n.track());
                     }
-                    for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
-                        let y = 297 + 46 * i as i32;
-                        let bound = !shortcut.is_empty();
-                        hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
-                        if bound {
-                            hit(Clear(i), Rect(705, y, 32, 36));
+                }
+                for (i, control) in [Fullscreen, HideCapture, BatterySaver]
+                    .into_iter()
+                    .enumerate()
+                {
+                    hit(control, Rect(689, 112 + 49 * i as i32, 52, 36));
+                }
+                for (i, shortcut) in self.view.hotkeys.iter().enumerate() {
+                    let y = 297 + 46 * i as i32;
+                    let bound = !shortcut.is_empty();
+                    hit(Shortcut(i), Rect(544, y, if bound { 153 } else { 192 }, 36));
+                    if bound {
+                        hit(Clear(i), Rect(705, y, 32, 36));
+                    }
+                }
+                if self.recording.is_some() {
+                    for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
+                        hit(Modifier(*mask), Rect(406 + 78 * i as i32, 420, 70, 32));
+                    }
+                    hit(CancelRecording, Rect(658, 420, 78, 32));
+                }
+            }
+            Page::Accessibility => {
+                hit(ReducedMotion, Rect(558, 185, 178, 34));
+                hit(HighContrast, Rect(558, 243, 178, 34));
+                hit(Badge(Number::Opacity), Number::Opacity.badge());
+                hit(Track(Number::Opacity), Number::Opacity.track());
+                hit(SummonPause, Rect(558, 395, 178, 34));
+            }
+            Page::Rules => {
+                hit(AppRules, Rect(313, 287, 52, 36));
+                hit(AddAppRule, Rect(628, 108, 108, 34));
+                let start = self.app_rule_page * APP_RULES_PER_PAGE;
+                for i in start..(start + APP_RULES_PER_PAGE).min(rule_count) {
+                    let Rect(_, y, _, _) = app_rule_row(i - start);
+                    hit(RemoveAppRule(i), Rect(700, y + 2, 36, 34));
+                }
+                if self.app_rule_page > 0 {
+                    hit(AppRulesPrevious, Rect(637, 453, 40, 24));
+                }
+                if self.app_rule_page < last_rule_page {
+                    hit(AppRulesNext, Rect(696, 453, 40, 24));
+                }
+            }
+            Page::Harnesses => {
+                let bubbles = self.view.speech_bubbles && self.view.labels;
+                if bubbles {
+                    hit(BubbleDuration, Rect(184, 291, 176, 30));
+                }
+                let timeout_y = if bubbles { 355 } else { 291 };
+                hit(WorkTimeout, Rect(184, timeout_y, 176, 30));
+                if self.view.linked[0] && !self.view.codex_details {
+                    hit(CodexDetails, Rect(24, timeout_y + 90, 216, 31));
+                }
+                hit(ActivityOff, Rect(508, 89, 59, 32));
+                hit(Labels, Rect(567, 89, 78, 32));
+                hit(Bubbles, Rect(645, 89, 88, 32));
+                for i in 0..3 {
+                    hit(Connect(i), Rect(631, 150 + i as i32 * 52, 105, 34));
+                }
+                hit(Endpoint, Rect(404, 325, 193, 24));
+                hit(Badge(Number::Port), Number::Port.badge());
+                hit(Api, Rect(689, 308, 52, 36));
+                let mut x = 406;
+                for (i, width) in [84, 77, 77, 68].into_iter().enumerate() {
+                    hit(Sample(i), Rect(x, 392, width, 32));
+                    x += width + 8;
+                }
+                hit(Other, Rect(404, 432, 333, 37));
+            }
+            Page::Pet => {
+                hit(Badge(Number::Size), Number::Size.badge());
+                hit(Track(Number::Size), Number::Size.track());
+                for i in 0..3 {
+                    hit(Dock(i), Rect(406 + 110 * i, 217, 110, 34));
+                }
+            }
+            Page::System => {
+                hit(Startup, Rect(688, 86, 52, 36));
+                hit(Language, Rect(563, 126, 173, 32));
+                let mut x = 406;
+                for (i, width) in [65, 54, 54, 67, 90].into_iter().enumerate() {
+                    hit(Theme(i), Rect(x, 161, width, 31));
+                    x += width;
+                }
+                if self.view.theme == "Custom" {
+                    for i in 0..5 {
+                        hit(CustomColor(i), color_field(i));
+                    }
+                    hit(ResetColors, Rect(406, 374, 150, 31));
+                }
+                if self.notice.is_empty() {
+                    hit(AutoUpdate, Rect(309, 317, 52, 36));
+                    if !self.view.update_busy {
+                        hit(CheckUpdates, Rect(24, 383, 130, 31));
+                        if self.view.update_action.is_some() {
+                            hit(UpdateAction, Rect(163, 383, 197, 31));
                         }
                     }
-                    if self.recording.is_some() {
-                        for (i, (mask, _)) in MODIFIERS.iter().enumerate() {
-                            hit(Modifier(*mask), Rect(406 + 78 * i as i32, 403, 70, 32));
-                        }
-                        hit(CancelRecording, Rect(658, 403, 78, 32));
-                    }
                 }
-                DesktopSection::Accessibility => {
-                    hit(ReducedMotion, Rect(558, 185, 178, 34));
-                    hit(HighContrast, Rect(558, 243, 178, 34));
-                    hit(Badge(Number::Opacity), Number::Opacity.badge());
-                    hit(Track(Number::Opacity), Number::Opacity.track());
-                }
-                DesktopSection::AppRules => {
-                    hit(AddAppRule, Rect(628, 108, 108, 34));
-                    let start = self.app_rule_page * APP_RULES_PER_PAGE;
-                    for i in start..(start + APP_RULES_PER_PAGE).min(rule_count) {
-                        let Rect(_, y, _, _) = app_rule_row(i - start);
-                        hit(RemoveAppRule(i), Rect(700, y + 2, 36, 34));
-                    }
-                    if self.app_rule_page > 0 {
-                        hit(AppRulesPrevious, Rect(637, 453, 40, 24));
-                    }
-                    if self.app_rule_page < last_rule_page {
-                        hit(AppRulesNext, Rect(696, 453, 40, 24));
-                    }
-                }
-            }
-        } else if self.page == Page::Agents {
-            hit(ActivityOff, Rect(508, 89, 59, 32));
-            hit(Labels, Rect(567, 89, 78, 32));
-            hit(Bubbles, Rect(645, 89, 88, 32));
-            for i in 0..3 {
-                hit(Connect(i), Rect(631, 150 + i as i32 * 52, 105, 34));
-            }
-            hit(Endpoint, Rect(404, 325, 193, 24));
-            hit(Badge(Number::Port), Number::Port.badge());
-            hit(Api, Rect(689, 308, 52, 36));
-            let mut x = 406;
-            for (i, width) in [84, 77, 77, 68].into_iter().enumerate() {
-                hit(Sample(i), Rect(x, 392, width, 32));
-                x += width + 8;
-            }
-            hit(Other, Rect(404, 432, 333, 37));
-        } else {
-            hit(Dodge, Rect(689, 85, 52, 36));
-            for number in SLIDERS {
-                hit(Badge(number), number.badge());
-                if number.enabled(&self.view) {
-                    hit(Track(number), number.track());
-                }
-            }
-            for i in 0..3 {
-                hit(Dock(i), Rect(409 + 108 * i, 422, 108, 35));
             }
         }
-        if self.notice.is_empty() {
-            hit(Startup, Rect(19, 508, 166, 36));
-        } else {
-            hit(Notice, Rect(24, 501, 272, 48));
-        }
-        let mut x = 355;
-        for (i, width) in [74, 59, 59].into_iter().enumerate() {
-            hit(Theme(i), Rect(x, 510, width, 32));
-            x += width;
+        if !self.notice.is_empty() {
+            hit(Notice, Rect(24, 501, 522, 48));
         }
         hit(Quit, Rect(567, 508, 73, 36));
         hit(Done, Rect(652, 507, 108, 38));
+        if let Some(id) = self.focus.filter(|&id| self.area(id).is_none()) {
+            let sibling = match id {
+                Clear(i) => Shortcut(i),
+                Track(n) => Badge(n),
+                RemoveAppRule(_) => AddAppRule,
+                AppRulesPrevious => AppRulesNext,
+                AppRulesNext => AppRulesPrevious,
+                Next => Previous,
+                Previous => Next,
+                CodexDetails => Connect(0),
+                _ => Tab(self.page),
+            };
+            self.focus = Some(if self.area(sibling).is_some() {
+                sibling
+            } else {
+                Tab(self.page)
+            });
+        }
     }
 
     pub fn over(&self, item: Control) -> bool {
@@ -526,7 +645,7 @@ impl Ui {
 
     pub fn tip(&self, control: Option<Control>) -> String {
         use Control::*;
-        match control {
+        let message = match control {
             Some(Minimize) => "Minimize",
             Some(Close) => "Close settings and keep the pet running",
             Some(Scene) if self.view.dodge => {
@@ -541,28 +660,26 @@ impl Ui {
                     .view
                     .pets
                     .get(i)
-                    .map(|p| format!("{}  ·  {}", p.name, p.source))
+                    .map(|p| value_label(&p.name, tr(&p.source)))
                     .unwrap_or_default()
             }
             Some(Manage(_)) => "Manage this import",
             Some(Petdex) => "Open the Petdex gallery in your browser",
             Some(Refresh) => "Refresh installed packs",
             Some(Badge(n)) => {
-                return format!(
-                    "Click to enter {}. Enter to apply, Esc to cancel.",
-                    n.range(self.separator)
-                )
+                return sidestep_core::i18n::format("Click to enter {range}. Enter to apply, Esc to cancel.",
+                    &[("range", &n.range(self.separator))])
             }
             Some(Endpoint) => "Copy the POST address for local apps",
             Some(Notice) => return self.notice.clone(),
             Some(Fullscreen) => "Your pet returns after fullscreen unless you hid it yourself.",
-            Some(HideCapture) => "Keep the pet out of supported screenshots and recordings",
+            Some(HideCapture) => "Temporarily hide during supported screenshot capture",
             Some(BatterySaver) => "Check the pointer less often and draw fewer frames on battery",
-            Some(Section(DesktopSection::Behavior)) => "Fullscreen, screenshot, battery, and shortcut settings",
-            Some(Section(DesktopSection::Accessibility)) => "Reduced motion, opacity, and high contrast",
-            Some(Section(DesktopSection::AppRules)) => "Hide your pet when selected apps are in front",
             Some(ReducedMotion) => "Cycle System, On, and Off reduced-motion behavior",
             Some(HighContrast) => "Cycle System, On, and Off high-contrast colors",
+            Some(SummonPause) => "Keep your pet still after you summon or drop it.",
+            Some(AppRules) => "Pause app rules without deleting them.",
+            Some(WorkTimeout) => "Clear work status after this much inactivity.",
             Some(AddAppRule) => "Choose an executable name to add to hide rules",
             Some(RemoveAppRule(_)) => "Remove this foreground app rule",
             Some(AppRulesPrevious) => "Show the previous app rules",
@@ -576,12 +693,177 @@ impl Ui {
             Some(Modifier(_)) => "Choose modifiers, then press a letter, number or F1–F11",
             Some(CancelRecording) => "Cancel recording   Esc",
             Some(Startup) => "Start Sidestep when you sign in to Windows",
-            Some(Theme(0)) => "Follow the Windows app theme",
-            Some(Theme(1)) => "Use the light theme",
-            Some(Theme(2)) => "Use the dark theme",
+            Some(Theme(0)) => "Use Sidestep colors and follow Windows light or dark mode",
+            Some(Theme(1)) => "Use the dark theme",
+            Some(Theme(2)) => "Use the light theme",
+            Some(Theme(3)) => "Use your own colors",
+            Some(Theme(4)) => "Tint Settings with your pet’s main color",
+            Some(Language) => "Change the language used by Sidestep",
+            Some(CustomColor(_)) => "Enter a six-digit hex color. Leave blank to use the default.",
+            Some(ResetColors) => "Restore the default Settings colors",
             Some(Done) => "Close settings. Your pet stays on the desktop.",
             _ => "",
-        }
-        .into()
+        };
+        sidestep_core::i18n::tr(message).into()
     }
+
+    pub fn language_name(&self) -> &'static str {
+        let selected = i18n::selected_id(&self.view.language);
+        i18n::languages()
+            .find(|(id, _)| *id == selected)
+            .map_or(tr("System"), |(_, name)| name)
+    }
+
+    pub fn work_timeout_text(&self) -> String {
+        i18n::format(
+            "{minutes} min",
+            &[("minutes", &self.view.work_timeout_minutes.to_string())],
+        )
+    }
+
+    pub fn summon_pause_text(&self) -> String {
+        let ms = self.view.summon_pause_ms;
+        if ms.is_multiple_of(1000) {
+            i18n::format("{seconds} s", &[("seconds", &(ms / 1000).to_string())])
+        } else {
+            i18n::format("{milliseconds} ms", &[("milliseconds", &ms.to_string())])
+        }
+    }
+
+    /// The owner-drawn settings window has a single HWND. Keep a localized
+    /// name and current value available for every keyboard focus target.
+    pub fn focus_label(&self, id: Control) -> String {
+        use Control::*;
+        let v = &self.view;
+        let toggle = |name, on| value_label(tr(name), tr(if on { "On" } else { "Off" }));
+        let choice = |name, selected| {
+            if selected {
+                value_label(tr(name), tr("Selected"))
+            } else {
+                tr(name).into()
+            }
+        };
+        let shortcuts = ["Show or hide pet", "Bring pet home"];
+        let label = match id {
+            Tab(page) => return choice(page.name(), page == self.page),
+            Visible => {
+                if v.visible {
+                    "Hide pet"
+                } else {
+                    "Show pet"
+                }
+            }
+            Scene => "Live preview",
+            Previous => "Previous pet",
+            Next => "Next pet",
+            Import => "Import",
+            Drop => "Drop a pack here or choose a file",
+            Petdex => "Browse Petdex",
+            Refresh => "Refresh",
+            Dodge => return toggle("Dodge cursor", v.dodge),
+            Badge(n) | Track(n) => {
+                let (_, title, _, _, _, suffix) = n.spec();
+                let kind = if matches!(id, Badge(_)) {
+                    "Edit value"
+                } else {
+                    "Slider"
+                };
+                return value_label(
+                    &value_label(tr(title), tr(kind)),
+                    &(n.display(n.value(v), self.separator) + tr(suffix)),
+                );
+            }
+            Dock(i) => return choice(["Left", "Center", "Right"][i as usize], v.dock == i),
+            Fullscreen => return toggle("Hide in fullscreen", v.auto_hide),
+            HideCapture => return toggle("Hide during screenshots", v.hide_capture),
+            BatterySaver => return toggle("Battery saver", v.battery_saver),
+            ReducedMotion => return value_label(tr("Reduced motion"), tr(&v.reduced_motion)),
+            HighContrast => return value_label(tr("High contrast"), tr(&v.high_contrast)),
+            SummonPause => return value_label(tr("Dodge pause"), &self.summon_pause_text()),
+            AppRules => return toggle("Use app rules", v.app_rules_enabled),
+            AddAppRule => "Add app",
+            RemoveAppRule(i) => {
+                return value_label(tr("Remove this foreground app rule"), &v.app_hide_rules[i])
+            }
+            Clear(i) => return value_label(tr("Remove this shortcut"), tr(shortcuts[i])),
+            Modifier(mask) => {
+                if let Some((_, key)) = MODIFIERS.iter().find(|(bit, _)| *bit == mask) {
+                    return toggle(key, self.modifiers & mask != 0);
+                }
+                return self.tip(Some(id));
+            }
+            Shortcut(i) => {
+                return value_label(
+                    tr(shortcuts[i]),
+                    if self.recording == Some(i) {
+                        tr(if self.invalid_shortcut {
+                            "Try Ctrl or Alt with A–Z, 0–9 or F1–F11."
+                        } else {
+                            "Press keys…"
+                        })
+                    } else if v.hotkey_conflicts[i] {
+                        tr("Unavailable")
+                    } else if v.hotkeys[i].is_empty() {
+                        tr("Set shortcut")
+                    } else {
+                        &v.hotkeys[i]
+                    },
+                );
+            }
+            ActivityOff => return choice("Off", !v.labels),
+            Labels => return choice("Labels", v.labels && !v.speech_bubbles),
+            Bubbles => return choice("Bubbles", v.labels && v.speech_bubbles),
+            Connect(i) => {
+                return i18n::format(
+                    if v.linked[i] {
+                        "Disconnect {name}"
+                    } else {
+                        "Connect {name}"
+                    },
+                    &[("name", ["Codex", "Claude Code", "Antigravity"][i])],
+                )
+            }
+            Api => return toggle("Local API", v.listening),
+            Sample(i) => {
+                return value_label(
+                    tr("Try a reaction"),
+                    tr(["Working", "Editing", "Waiting", "Done"][i]),
+                )
+            }
+            Other => "Connect another tool",
+            Startup => return toggle("Run at startup", v.run_at_startup),
+            Theme(i) => return choice(THEMES[i], v.theme == THEMES[i]),
+            Language => return value_label(tr("Language"), self.language_name()),
+            CustomColor(i) => {
+                let input = v.custom_colors.input(i);
+                return value_label(
+                    tr(sidestep_core::colors::FIELDS[i]),
+                    if input.is_empty() {
+                        tr("Default")
+                    } else {
+                        input
+                    },
+                );
+            }
+            ResetColors => "Reset to defaults",
+            BubbleDuration => {
+                return value_label(tr("Bubble duration"), tr(v.bubble_duration.name()))
+            }
+            WorkTimeout => return value_label(tr("Work timeout"), &self.work_timeout_text()),
+            CodexDetails => "Add more activity labels",
+            CheckUpdates => "Check for updates",
+            UpdateAction => v.update_action.unwrap_or("Updates"),
+            AutoUpdate => return toggle("Check on startup", v.auto_update),
+            Quit => "Quit",
+            _ => return self.tip(Some(id)),
+        };
+        tr(label).into()
+    }
+}
+
+fn value_label(name: &str, value: &str) -> String {
+    i18n::format(
+        "{control} · {value}",
+        &[("control", name), ("value", value)],
+    )
 }

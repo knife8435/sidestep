@@ -8,6 +8,7 @@ use crate::download::{
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use sidestep_core::i18n::{self, tr};
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -235,6 +236,9 @@ impl Release {
     }
 
     fn remember(root: &Path, check: &str, next: Option<&Release>) -> std::io::Result<()> {
+        // A custom download URL can contain a short-lived signature. Keep
+        // that offer in memory only and retire any previous cached offer.
+        let next = next.filter(|release| !release.asset.path.contains('?'));
         let dir = root.join("updates");
         let path = dir.join("offer.json");
         if next.is_none() && !path.exists() {
@@ -305,7 +309,10 @@ impl Release {
         if saved["check"].as_str() != Some(check) {
             return None;
         }
-        Self::from_value(origin, &saved, portable).ok().flatten()
+        Self::from_value(origin, &saved, portable)
+            .ok()
+            .flatten()
+            .filter(|release| !release.asset.path.contains('?'))
     }
 
     fn verify(file: &mut File, size: usize, digest: &str) -> Outcome<()> {
@@ -499,6 +506,17 @@ impl Mode {
     }
 }
 
+enum Status {
+    Text(String),
+    Version(&'static str, String),
+}
+
+impl From<&str> for Status {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
 pub struct Updater {
     url: String,
     root: PathBuf,
@@ -506,7 +524,7 @@ pub struct Updater {
     wake_msg: u32,
     pending: Option<Receiver<Outcome<Completed>>>,
     automatic: bool,
-    status: String,
+    status: Status,
     available: Option<Release>,
     downloaded: Option<PathBuf>,
     mode: Mode,
@@ -526,7 +544,7 @@ impl Updater {
             wake_msg,
             pending: None,
             automatic: false,
-            status: String::new(),
+            status: "".into(),
             available: None,
             downloaded: None,
             mode: std::env::current_exe()
@@ -536,14 +554,18 @@ impl Updater {
         }
     }
 
+    #[cfg(test)]
     pub fn title(&self) -> String {
         self.available
             .as_ref()
             .map_or_else(|| "Updates".into(), |r| format!("Update to {}", r.number))
     }
 
-    pub fn status(&self) -> &str {
-        &self.status
+    pub fn status(&self) -> String {
+        match &self.status {
+            Status::Text(key) => tr(key).into(),
+            Status::Version(key, version) => i18n::format(key, &[("version", version)]),
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -624,7 +646,7 @@ impl Updater {
             } else if !enabled {
                 "Startup checks disabled.".into()
             } else {
-                format!("Installed {INSTALLED}")
+                Status::Version("Installed {version}", INSTALLED.into())
             };
         }
     }
@@ -754,14 +776,16 @@ impl Updater {
                 let text = if copy.is_some() {
                     "EXE verified. Install manually.".into()
                 } else {
-                    format!("Version {} available.", release.number)
+                    Status::Version("Version {version} available.", release.number.clone())
                 };
                 self.available = Some(release);
                 self.downloaded = copy;
                 text
             }
             Ok(Completed::Check(None, _, true)) => "Checked within 24 hours.".into(),
-            Ok(Completed::Check(None, _, false)) => format!("Up to date · {INSTALLED}"),
+            Ok(Completed::Check(None, _, false)) => {
+                Status::Version("Up to date · {version}", INSTALLED.into())
+            }
             Ok(Completed::Download(path)) => {
                 self.downloaded = Some(path);
                 "EXE verified. Install manually.".into()

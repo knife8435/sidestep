@@ -1,6 +1,9 @@
 //! Fixed-size top-down DIB per visible layer. A changed animation frame
 //! updates pixels; moving a frame between ticks only calls SetWindowPos.
-use crate::{native::Window, sprites::Frame};
+use crate::native::Window;
+#[cfg(test)]
+use crate::sprites::Frame;
+use sidestep_core::platform::{OverlayImage, OverlayRect};
 use std::{
     io,
     ptr::{copy_nonoverlapping, null_mut},
@@ -62,20 +65,17 @@ impl Surface {
             })
         }
     }
-    fn copy(&self, frame: &Frame, sharp: bool) -> bool {
+    fn copy(&self, frame: OverlayImage<'_>, sharp: bool) -> bool {
         const PARGB: i32 = 0xe200b;
         let (w, h) = (self.size.cx, self.size.cy);
-        if frame.width <= 0
-            || frame.height <= 0
-            || frame.pixels.len() != frame.width as usize * frame.height as usize * 4
-        {
+        if !frame.valid() {
             return false;
         }
         // GDI+ stays initialized by the sprite loader. The source bitmap is
         // read-only and neither bitmap outlives its backing frame or DIB.
         unsafe {
             if (w, h) == (frame.width, frame.height) {
-                copy_nonoverlapping(frame.pixels.as_ptr(), self.pixels, frame.pixels.len());
+                copy_nonoverlapping(frame.bgra.as_ptr(), self.pixels, frame.bgra.len());
                 return true;
             }
             let mut src = null_mut();
@@ -85,7 +85,7 @@ impl Surface {
                 frame.height,
                 frame.width * 4,
                 PARGB,
-                frame.pixels.as_ptr().cast_mut(),
+                frame.bgra.as_ptr().cast_mut(),
                 &mut src,
             ) != gp::Ok
             {
@@ -198,6 +198,7 @@ impl Layer {
             surface.last = None;
         }
     }
+    #[cfg(test)]
     pub fn draw(
         &mut self,
         frame: &Frame,
@@ -207,6 +208,36 @@ impl Layer {
         sharp: bool,
         opacity: u8,
     ) -> Result<(), String> {
+        self.draw_image(
+            OverlayImage {
+                width: frame.width,
+                height: frame.height,
+                bgra: &frame.pixels,
+            },
+            OverlayRect {
+                x: at.x,
+                y: at.y,
+                width: w,
+                height: h,
+            },
+            sharp,
+            opacity,
+        )
+    }
+    pub fn draw_image(
+        &mut self,
+        frame: OverlayImage<'_>,
+        rect: OverlayRect,
+        sharp: bool,
+        opacity: u8,
+    ) -> Result<(), String> {
+        let OverlayRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        } = rect;
+        let at = POINT { x, y };
         if !self
             .surface
             .as_ref()
@@ -219,7 +250,7 @@ impl Layer {
         let frame_changed = !surface
             .last
             .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(p, &frame.pixels));
+            .is_some_and(|p| Arc::ptr_eq(p, frame.bgra));
         if frame_changed && !surface.copy(frame, sharp) {
             return Err("Could not render the selected frame.".into());
         }
@@ -246,7 +277,7 @@ impl Layer {
             {
                 return Err(io::Error::last_os_error().to_string());
             }
-            surface.last = Some(frame.pixels.clone());
+            surface.last = Some(frame.bgra.clone());
             surface.opacity = Some(opacity);
         }
         if !self.visible || self.at.x != at.x || self.at.y != at.y {

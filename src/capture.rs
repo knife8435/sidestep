@@ -1,18 +1,6 @@
 //! Best-effort screenshot suppression for Windows' built-in screen clipping
 //! UI. A short key grace hides before its selector is fully initialized.
-use std::sync::OnceLock;
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND},
-    Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONULL},
-    System::{
-        SystemInformation::{GetVersionExW, OSVERSIONINFOW},
-        Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_NATIVE,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-        },
-    },
-    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
-};
+use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 const PROBE_MS: u64 = 150;
 const STARTUP_GRACE_MS: u64 = 1100;
@@ -24,11 +12,20 @@ pub(crate) struct Capture {
     pending_until: u64,
     restore_until: u64,
     selecting: bool,
+    shortcut_down: bool,
     // Inspect the process image only when the foreground process changes.
     foreground: Option<(u32, bool)>,
 }
 
 impl Capture {
+    /// Manual Hide pauses probes. Preserve any unexpired shortcut or
+    /// dismissal grace and resample the foreground on the first Show tick.
+    pub(crate) fn pause(&mut self) {
+        self.selecting = false;
+        self.next_probe = 0;
+        self.foreground = None;
+    }
+
     pub(crate) fn active(&mut self, now: u64, enabled: bool) -> bool {
         if !enabled {
             *self = Self::default();
@@ -38,7 +35,7 @@ impl Capture {
             return self.hidden_at(now);
         }
         let shortcut = screenshot_shortcut();
-        let selector = if now >= self.next_probe || shortcut {
+        let selector = if now >= self.next_probe || (shortcut && !self.shortcut_down) {
             self.next_probe = now.saturating_add(PROBE_MS);
             screen_selector(&mut self.foreground)
         } else {
@@ -48,9 +45,10 @@ impl Capture {
     }
 
     pub(crate) fn observe(&mut self, now: u64, shortcut: bool, selector: bool) -> bool {
-        if shortcut {
+        if shortcut && !self.shortcut_down {
             self.pending_until = now.saturating_add(STARTUP_GRACE_MS);
         }
+        self.shortcut_down = shortcut;
         if selector {
             self.pending_until = 0;
             self.selecting = true;
@@ -70,45 +68,52 @@ impl Capture {
 fn screenshot_shortcut() -> bool {
     unsafe {
         let down = |key: u16| GetAsyncKeyState(key as i32) < 0;
-        down(VK_SNAPSHOT) || (down(VK_SHIFT) && down(VK_S) && (down(VK_LWIN) || down(VK_RWIN)))
+        // Print Screen includes Alt+Print Screen. Win+Shift+R starts the
+        // recording selector and is not a screenshot shortcut.
+        is_screenshot_shortcut(
+            down(VK_SNAPSHOT),
+            down(VK_LWIN) || down(VK_RWIN),
+            down(VK_SHIFT),
+            down(VK_S),
+        )
     }
+}
+
+fn is_screenshot_shortcut(print_screen: bool, windows: bool, shift: bool, s: bool) -> bool {
+    print_screen || (windows && shift && s)
 }
 
 fn screen_selector(cache: &mut Option<(u32, bool)>) -> bool {
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.is_null() || hwnd == GetDesktopWindow() || hwnd == GetShellWindow() {
-            return false;
-        }
         let mut pid = 0;
-        if GetWindowThreadProcessId(hwnd, &mut pid) == 0 || pid == std::process::id() {
-            return false;
-        }
         // Snipping Tool's normal editor is not a monitor-covering selector.
-        let mut info = WINDOWINFO {
-            cbSize: size_of::<WINDOWINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
-        let mut screen = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if monitor.is_null()
-            || GetWindowInfo(hwnd, &mut info) == 0
-            || GetMonitorInfoW(monitor, &mut screen) == 0
-            || !crate::fullscreen::covers_monitor(&info, &screen.rcMonitor)
+        if hwnd.is_null()
+            || hwnd == GetDesktopWindow()
+            || hwnd == GetShellWindow()
+            || GetWindowThreadProcessId(hwnd, &mut pid) == 0
+            || pid == 0
+            || pid == std::process::id()
+            || !crate::fullscreen::window_covers_monitor(hwnd)
         {
+            *cache = None;
             return false;
         }
-        if cache.is_none_or(|(id, _)| id != pid) {
-            *cache = Some((
-                pid,
-                process_name(pid).is_some_and(|name| is_snipping_app(&name)),
-            ));
-        }
-        matches!(cache, Some((_, true)))
+        selector_for_process(cache, pid, crate::fullscreen::executable_name)
+            && GetForegroundWindow() == hwnd
     }
+}
+
+fn selector_for_process(
+    cache: &mut Option<(u32, bool)>,
+    pid: u32,
+    lookup: impl FnOnce(u32) -> Option<String>,
+) -> bool {
+    if cache.is_none_or(|(id, _)| id != pid) {
+        // A transient access failure tells us nothing about later probes.
+        *cache = lookup(pid).map(|name| (pid, is_snipping_app(&name)));
+    }
+    matches!(cache, Some((_, true)))
 }
 
 fn is_snipping_app(name: &str) -> bool {
@@ -121,54 +126,60 @@ fn is_snipping_app(name: &str) -> bool {
     .any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
-unsafe fn process_name(pid: u32) -> Option<String> {
-    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-    if handle.is_null() {
-        return None;
-    }
-    let mut path = [0u16; 32768];
-    let mut len = path.len() as u32;
-    let ok = QueryFullProcessImageNameW(handle, PROCESS_NAME_NATIVE, path.as_mut_ptr(), &mut len);
-    CloseHandle(handle);
-    if ok == 0 || len == 0 {
-        return None;
-    }
-    let full = String::from_utf16_lossy(&path[..len as usize]);
-    full.rsplit(['\\', '/']).next().map(str::to_owned)
-}
-
-/// Keep this overlay out of compositor-backed screen captures when Windows
-/// 10 version 2004 or newer supports WDA_EXCLUDEFROMCAPTURE.
-pub(crate) fn exclude(hwnd: HWND, enabled: bool) -> bool {
-    let affinity = if enabled && supports_exclusion() {
-        WDA_EXCLUDEFROMCAPTURE
-    } else {
-        WDA_NONE
-    };
-    unsafe { SetWindowDisplayAffinity(hwnd, affinity) != 0 }
-}
-
-fn supports_exclusion() -> bool {
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        let mut version = OSVERSIONINFOW {
-            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-            ..Default::default()
-        };
-        unsafe {
-            GetVersionExW(&mut version) != 0
-                && supports_build(version.dwMajorVersion, version.dwBuildNumber)
-        }
-    })
-}
-
-fn supports_build(major: u32, build: u32) -> bool {
-    (major, build) >= (10, 19041)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inaccessible_process_is_retried_and_recorders_never_match() {
+        let mut cache = None;
+        assert!(!selector_for_process(&mut cache, 4, |_| None));
+        assert!(selector_for_process(&mut cache, 4, |_| Some(
+            "ScreenSketch.exe".into()
+        )));
+        assert!(selector_for_process(&mut cache, 4, |_| panic!(
+            "redundant query"
+        )));
+        assert!(!selector_for_process(&mut cache, 5, |_| Some(
+            "obs64.exe".into()
+        )));
+        assert!(!selector_for_process(&mut cache, 6, |_| Some(
+            "Teams.exe".into()
+        )));
+    }
+
+    #[test]
+    fn pausing_probes_does_not_extend_grace_or_cache_the_last_selector() {
+        let mut capture = Capture::default();
+        assert!(capture.observe(10, true, false));
+        capture.pause();
+        assert!(capture.observe(1109, true, false));
+        assert!(!capture.observe(1110, true, false));
+        assert!(capture.observe(1200, false, true));
+        assert!(capture.observe(1210, false, false));
+        capture.next_probe = 1350;
+        capture.foreground = Some((4, true));
+        capture.pause();
+        assert_eq!(capture.next_probe, 0);
+        assert_eq!(capture.foreground, None);
+        assert!(capture.active(1509, true));
+        assert!(!capture.active(1510, true));
+    }
+
+    #[test]
+    fn held_key_cannot_keep_renewing_grace_after_cancel() {
+        let mut capture = Capture::default();
+        assert!(capture.observe(100, true, false));
+        assert!(capture.observe(200, true, true));
+        assert!(capture.observe(300, true, false));
+        assert!(!capture.observe(600, true, false));
+        assert!(!capture.observe(650, false, false));
+        assert!(capture.observe(700, true, false));
+        assert!(capture.observe(800, false, true));
+        assert!(capture.observe(810, false, false));
+        assert!(capture.observe(900, true, false));
+        assert!(capture.observe(1100, true, false));
+        assert!(!capture.observe(2000, true, false));
+    }
 
     #[test]
     fn shortcut_hides_during_startup_and_restores_after_timeout() {
@@ -207,10 +218,12 @@ mod tests {
     }
 
     #[test]
-    fn exclude_from_capture_requires_supported_windows_build() {
-        assert!(!supports_build(10, 18363));
-        assert!(supports_build(10, 19041));
-        assert!(supports_build(10, 26100));
+    fn detects_print_screen_and_windows_selection_shortcuts_only() {
+        assert!(is_screenshot_shortcut(true, false, false, false));
+        assert!(is_screenshot_shortcut(true, true, false, false));
+        assert!(is_screenshot_shortcut(false, true, true, true));
+        assert!(!is_screenshot_shortcut(false, true, true, false));
+        assert!(!is_screenshot_shortcut(false, false, true, true));
     }
 
     #[test]

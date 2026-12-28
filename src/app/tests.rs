@@ -52,10 +52,38 @@ fn dispatch_worker(app: &mut App, msg: u32) {
 }
 
 #[test]
+fn isolated_receiver_cannot_take_signals_from_the_running_app() {
+    let receiver = Window::receiver().unwrap();
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetWindowTextW(receiver.0, buf.as_mut_ptr(), buf.len() as i32) };
+    assert!(n > 0);
+    assert_ne!(
+        String::from_utf16_lossy(&buf[..n as usize]),
+        "Sidestep.Rust.Desktop.v1"
+    );
+}
+
+#[test]
+fn harness_settings_use_only_the_fixture_profile() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    for agent in ["codex", "claude", "antigravity"] {
+        assert!(app.hook_path(agent).unwrap().starts_with(&fixture.0));
+    }
+    app.action(Action::ReadLinks);
+    assert_eq!(app.links, [false; 3]);
+    assert!(!app.codex_details);
+    app.quit();
+}
+
+#[test]
 fn fullscreen_suspends_both_layers_and_preserves_manual_hide() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();
     let mut a = fixture.app();
+    // Opening Settings can take longer than the foreground probe interval.
+    // Keep the app clock fixed while checking the probe throttle.
+    a.clock = Instant::now() + Duration::from_secs(30);
     assert!(a.options.auto_hide);
     a.signal("codex", "working");
     a.tick().unwrap();
@@ -103,7 +131,7 @@ fn application_rule_hides_both_layers_and_clears_when_foreground_is_unavailable(
     app.tick().unwrap();
     let editor = |check_fullscreen, check_executable| {
         assert_eq!((check_fullscreen, check_executable), (false, true));
-        fullscreen::Snapshot {
+        Foreground {
             fullscreen: false,
             executable: Some("EDITOR.EXE".into()),
         }
@@ -116,7 +144,7 @@ fn application_rule_hides_both_layers_and_clears_when_foreground_is_unavailable(
     assert!(app.drag.is_none());
 
     app.next_fullscreen = 0;
-    app.tick_with_snapshot(|_, _| fullscreen::Snapshot::default())
+    app.tick_with_snapshot(|_, _| Foreground::default())
         .unwrap();
     assert!(!app.app_rule_hidden);
     assert!(visible(&app.pet) && visible(app.label.as_ref().unwrap()));
@@ -132,6 +160,118 @@ fn application_rule_hides_both_layers_and_clears_when_foreground_is_unavailable(
     app.tick_with_snapshot(|_, _| panic!("No foreground probe is needed without rules"))
         .unwrap();
     assert!(visible(&app.pet));
+}
+
+#[test]
+fn rule_pause_retains_the_list_and_rechecks_focus_on_resume() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.options.auto_hide = false;
+    app.options.app_hide_rules = vec!["Editor".into()];
+    let editor = |_, _| Foreground {
+        fullscreen: false,
+        executable: Some("editor.exe".into()),
+    };
+    // The fixture already sampled the foreground before the rule was added.
+    app.next_fullscreen = 0;
+    app.tick_with_snapshot(editor).unwrap();
+    assert_eq!(app.visibility(), Visibility::AppRule);
+    app.action(Action::ToggleAppRules);
+    app.tick_with_snapshot(|_, _| panic!("Paused rules should not inspect processes"))
+        .unwrap();
+    assert_eq!(app.visibility(), Visibility::Idle);
+    assert!(visible(&app.pet));
+    app.action(Action::ToggleAppRules);
+    app.tick_with_snapshot(editor).unwrap();
+    assert_eq!(app.visibility(), Visibility::AppRule);
+    app.action(Action::ToggleFullscreen);
+    app.action(Action::ToggleAppRules);
+    app.tick_with_snapshot(|fullscreen, rules| {
+        assert!(fullscreen && !rules);
+        Foreground {
+            fullscreen: true,
+            executable: None,
+        }
+    })
+    .unwrap();
+    assert_eq!(app.visibility(), Visibility::Fullscreen);
+    app.action(Action::Toggle);
+    app.tick_with_snapshot(|_, _| panic!("Manual hide should skip probes"))
+        .unwrap();
+    assert_eq!(app.visibility(), Visibility::ManualHide);
+    app.quit();
+    let saved = Preferences::load(&fixture.0);
+    assert!(!saved.app_rules_enabled);
+    assert_eq!(saved.app_hide_rules, ["Editor"]);
+}
+
+#[test]
+fn hidden_timer_caps_a_saturated_activity_deadline() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.action(Action::Toggle);
+    app.flush();
+    app.receive(Event::signal("codex", "running").unwrap(), u64::MAX - 1);
+    app.tick().unwrap();
+    assert_eq!(app.current.as_ref().unwrap().until, u64::MAX);
+    assert_eq!(app.interval, 300_000);
+    app.quit();
+}
+
+#[test]
+fn switching_to_labels_while_working_restores_short_preview_deadline() {
+    use sidestep_core::config::BubbleDuration;
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    app.action(Action::SetBubbleDuration(BubbleDuration::AlwaysVisible));
+    app.receive(Event::signal("codex", "running").unwrap(), 0);
+    app.activity(1);
+    assert_eq!(app.bubble_expiry, None);
+    app.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: false,
+    });
+    assert_eq!(app.bubble_expiry, Some(5500));
+    assert!(app.bubble_at(5499).is_some());
+    app.activity(5500);
+    assert!(app.bubble_at(5500).is_none());
+    assert_eq!(app.bubble_expiry, None);
+    assert_eq!(app.current.as_ref().unwrap().event.state.id, "running");
+    app.quit();
+}
+
+#[test]
+fn work_timeout_applies_to_progress_and_preserves_short_done() {
+    let _ole = native::Apartment::start().unwrap();
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    app.action(Action::SetBubbleDuration(
+        sidestep_core::config::BubbleDuration::WhileActive,
+    ));
+    app.action(Action::CycleWorkTimeout);
+    app.receive(Event::signal("codex", "running").unwrap(), 0);
+    app.activity(300_001);
+    assert_eq!(app.bubble_at(300_001).unwrap().event.state.id, "running");
+    app.receive(Event::signal("codex", "thinking").unwrap(), 899_999);
+    app.activity(900_000);
+    assert_eq!(app.bubble_at(900_000).unwrap().until, 1_799_999);
+    app.receive(Event::signal("codex", "done").unwrap(), 900_001);
+    app.activity(900_002);
+    assert!(app.bubble_at(904_000).is_some());
+    assert!(app.bubble_at(904_001).is_none());
+    app.quit();
+    assert_eq!(Preferences::load(&fixture.0).work_timeout_minutes, 15);
 }
 
 #[test]
@@ -158,6 +298,12 @@ fn accessibility_uses_mock_windows_preferences_and_explicit_overrides() {
 
     app.options.reduced_motion = "Off".into();
     app.options.high_contrast = "Off".into();
+    for theme in ["Custom", "Follow Sprite"] {
+        app.options.theme = theme.into();
+        app.apply_accessibility();
+        assert!(app.contrast.is_some(), "{theme}");
+    }
+    app.system_accessibility.high_contrast = false;
     app.apply_accessibility();
     assert!(!app.reduced_motion && app.contrast.is_none());
     app.action(Action::SetOpacity(-500));
@@ -185,16 +331,16 @@ fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
     let home = a.position.point();
     assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
     a.grab(home);
-    a.capture.observe(a.time(), true, false);
+    a.backend.capture.observe(a.time(), true, false);
     a.tick_with(|| panic!("selector takes precedence")).unwrap();
     assert!(a.capturing && a.visible && a.drag.is_none());
     assert!(!visible(&a.pet) && !visible(a.label.as_ref().unwrap()));
     assert!(a.interval <= 100);
-    a.capture.observe(a.time(), false, true);
+    a.backend.capture.observe(a.time(), false, true);
     a.clock -= Duration::from_secs(2);
     a.tick().unwrap();
     assert!(!visible(&a.pet));
-    a.capture.observe(a.time(), false, false);
+    a.backend.capture.observe(a.time(), false, false);
     a.clock -= Duration::from_millis(350);
     a.tick_with(|| true).unwrap();
     assert!(!a.capturing && a.fullscreen && !visible(&a.pet));
@@ -202,13 +348,13 @@ fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
     a.tick_with(|| false).unwrap();
     assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
     assert_eq!(a.position.point().x, home.x);
-    a.capture.observe(a.time(), false, true);
+    a.backend.capture.observe(a.time(), false, true);
     a.tick().unwrap();
     a.action(Action::Toggle);
     a.tick().unwrap();
     assert!(!a.visible && !visible(&a.pet));
     a.action(Action::Toggle);
-    a.capture.observe(a.time(), true, false);
+    a.backend.capture.observe(a.time(), true, false);
     a.tick().unwrap();
     assert!(!visible(&a.pet));
     a.action(Action::ToggleCapture);
@@ -216,6 +362,51 @@ fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
     assert!(visible(&a.pet) && visible(a.label.as_ref().unwrap()));
     a.quit();
     assert!(!Preferences::load(&fixture.0).hide_during_capture);
+}
+
+#[test]
+fn screenshot_grace_survives_a_quick_manual_hide_and_show() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    // Keep elapsed at zero through the toggles even on slow CI desktops.
+    app.clock = Instant::now() + Duration::from_secs(30);
+    app.signal("codex", "working");
+    app.tick().unwrap();
+    app.backend.capture.observe(app.time(), true, false);
+    app.tick().unwrap();
+    app.toggle();
+    app.tick().unwrap();
+    assert_eq!(app.visibility(), Visibility::ManualHide);
+    app.toggle();
+    app.tick().unwrap();
+    assert_eq!(app.visibility(), Visibility::Screenshot);
+    assert!(!visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
+    app.clock = Instant::now() - Duration::from_millis(1100);
+    app.tick_with(|| true).unwrap();
+    assert_eq!(app.visibility(), Visibility::Fullscreen);
+    app.next_fullscreen = 0;
+    app.tick_with(|| false).unwrap();
+    assert!(visible(&app.pet) && visible(app.label.as_ref().unwrap()));
+}
+
+#[test]
+fn cancelling_drag_after_display_change_resolves_home_again() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.anchor();
+    let original = app.position.area.clone();
+    let home = app.position.point();
+    app.grab(home);
+    // Simulate a stale work area and DPI from a disconnected monitor.
+    app.position.area.left -= 100;
+    app.position.area.scale += 0.25;
+    app.dispatch(Notice::Display).unwrap();
+    assert!(app.drag.is_some());
+    app.dispatch(Notice::Drop(None)).unwrap();
+    assert_eq!(app.position.area.left, original.left);
+    assert_eq!(app.position.area.scale, original.scale);
+    let restored = app.position.point();
+    assert_eq!((restored.x, restored.y), (home.x, home.y));
 }
 
 #[test]
@@ -234,11 +425,11 @@ fn capture_cancellation_restores_visible_pet_without_replaying_expired_event() {
     a.receive(event, a.time());
     a.tick().unwrap();
     assert!(visible(a.label.as_ref().unwrap()));
-    a.capture.observe(a.time(), false, true);
+    a.backend.capture.observe(a.time(), false, true);
     a.tick().unwrap();
     assert!(!visible(&a.pet));
     a.clock -= Duration::from_secs(2);
-    a.capture.observe(a.time(), false, false);
+    a.backend.capture.observe(a.time(), false, false);
     a.clock -= Duration::from_millis(350);
     a.tick().unwrap();
     assert!(visible(&a.pet) && a.current.is_none());
@@ -323,6 +514,233 @@ fn bubble_style_persists_and_obeys_drag_timer_and_expiry() {
     a.tick().unwrap();
     assert!(a.current.is_none() && !visible(a.label.as_ref().unwrap()));
     a.quit();
+}
+
+#[test]
+fn bubble_duration_modes_follow_codex_lifecycle_on_the_app_clock() {
+    use sidestep_core::config::BubbleDuration::{self, *};
+
+    let _ole = native::Apartment::start().unwrap();
+    for mode in BubbleDuration::ALL {
+        let fixture = Fixture::new();
+        let mut a = fixture.app();
+        a.action(Action::SetActivityStyle {
+            labels: true,
+            bubbles: true,
+        });
+        a.action(Action::SetBubbleDuration(mode));
+        let draw_at = |app: &mut App, now| {
+            app.activity(now);
+            app.draw_pet(now, 0.001, None, false).unwrap();
+        };
+        let send_at = |app: &mut App, signal, now| {
+            app.receive(Event::signal("codex", signal).unwrap(), now);
+        };
+        let bubble_visible = |app: &App| app.label.as_ref().is_some_and(visible);
+        let idle_visible = mode == AlwaysVisible;
+
+        draw_at(&mut a, 0);
+        assert_eq!(bubble_visible(&a), idle_visible);
+        send_at(&mut a, "working", 100);
+        draw_at(&mut a, 100);
+        let hwnd = a.label.as_ref().unwrap().window.0;
+        let first = a.caption.as_ref().unwrap().pixels.clone();
+        let expiry = a.current.as_ref().unwrap().until;
+        draw_at(&mut a, 5600);
+        assert_eq!(bubble_visible(&a), mode != Temporary);
+
+        let refresh_at = expiry - 100;
+        send_at(&mut a, "running", refresh_at);
+        a.activity(refresh_at);
+        assert_eq!(bubble_visible(&a), mode != Temporary);
+        a.draw_pet(refresh_at, 0.001, None, false).unwrap();
+        assert!(bubble_visible(&a));
+        assert_eq!(a.label.as_ref().unwrap().window.0, hwnd);
+        assert_ne!(a.caption.as_ref().unwrap().pixels, first);
+        assert_eq!(
+            a.bubble_at(refresh_at).unwrap().bubble_message(),
+            "Running a command…"
+        );
+        let renewed = a.current.as_ref().unwrap().until;
+        assert!(renewed > expiry);
+        draw_at(&mut a, expiry);
+        assert!(a.current.is_some() && bubble_visible(&a));
+        draw_at(&mut a, renewed - 1);
+        assert_eq!(bubble_visible(&a), mode != Temporary);
+        draw_at(&mut a, renewed);
+        assert!(a.current.is_none());
+        assert_eq!(bubble_visible(&a), idle_visible);
+
+        let end = renewed + 500;
+        send_at(&mut a, "working", end - 100);
+        draw_at(&mut a, end - 100);
+        send_at(&mut a, "done", end);
+        draw_at(&mut a, end + 3999);
+        assert!(bubble_visible(&a));
+        assert_eq!(a.bubble_at(end + 3999).unwrap().event.state.id, "done");
+        draw_at(&mut a, end + 4000);
+        assert!(a.current.is_none());
+        assert_eq!(bubble_visible(&a), idle_visible);
+
+        let interrupt = end + 6000;
+        send_at(&mut a, "working", interrupt - 100);
+        draw_at(&mut a, interrupt - 100);
+        send_at(&mut a, "interrupted", interrupt);
+        draw_at(&mut a, interrupt);
+        assert_eq!(bubble_visible(&a), mode != WhileActive);
+        send_at(&mut a, "idle", interrupt + 100);
+        draw_at(&mut a, interrupt + 100);
+        assert_eq!(bubble_visible(&a), idle_visible);
+        a.action(Action::Toggle);
+        assert!(!bubble_visible(&a));
+        a.quit();
+        assert_eq!(Preferences::load(&fixture.0).bubble_duration, mode);
+    }
+}
+
+#[test]
+fn done_bubble_expires_in_place_before_the_adapter_animation() {
+    use sidestep_core::config::BubbleDuration::{self, AlwaysVisible};
+    let _ole = native::Apartment::start().unwrap();
+    for mode in BubbleDuration::ALL {
+        let fixture = Fixture::new();
+        let mut app = fixture.app();
+        app.action(Action::SetActivityStyle {
+            labels: true,
+            bubbles: true,
+        });
+        app.action(Action::SetBubbleDuration(mode));
+        let at = app.position.point();
+        app.receive(
+            Event::parse(br#"{"source":"codex","state":"done","ttl_seconds":5}"#).unwrap(),
+            0,
+        );
+        app.activity(3999);
+        app.draw_caption(at, 3999, None);
+        let done = app.caption.as_ref().unwrap().pixels.clone();
+        assert!(visible(app.label.as_ref().unwrap()));
+        app.activity(4000);
+        app.draw_caption(at, 4000, None);
+        assert_eq!(app.current.as_ref().unwrap().event.state.id, "done");
+        assert_eq!(visible(app.label.as_ref().unwrap()), mode == AlwaysVisible);
+        if mode == AlwaysVisible {
+            assert_eq!(app.bubble_at(4000).unwrap().event.state.id, "idle");
+            assert_ne!(app.caption.as_ref().unwrap().pixels, done);
+        }
+        app.quit();
+    }
+}
+
+#[test]
+fn every_bubble_mode_obeys_visibility_rules_and_tray_mute() {
+    use sidestep_core::config::BubbleDuration;
+    let _ole = native::Apartment::start().unwrap();
+    for mode in BubbleDuration::ALL {
+        let fixture = Fixture::new();
+        let mut app = fixture.app();
+        app.action(Action::SetActivityStyle {
+            labels: true,
+            bubbles: true,
+        });
+        app.action(Action::SetBubbleDuration(mode));
+        app.signal("codex", "thinking");
+        app.tick().unwrap();
+        let layers = |app: &App, expected| {
+            assert_eq!(visible(&app.pet), expected, "{mode:?}");
+            assert_eq!(visible(app.label.as_ref().unwrap()), expected, "{mode:?}");
+            assert_eq!(app.tray_order.is_some(), expected, "{mode:?}");
+        };
+        layers(&app, true);
+        let at = app.position.point();
+        app.command(Command::Open, at);
+        assert!(app.panel.as_ref().is_some_and(Dashboard::is_open));
+        app.command(Command::Labels, at);
+        app.tick().unwrap();
+        assert!(visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
+        assert!(app.tray_order.is_none());
+        app.command(Command::Labels, at);
+        app.tick().unwrap();
+        layers(&app, true);
+
+        app.options.app_hide_rules = vec!["game".into()];
+        app.next_fullscreen = 0;
+        app.tick_with_snapshot(|_, _| Foreground {
+            fullscreen: true,
+            executable: Some("Game.EXE".into()),
+        })
+        .unwrap();
+        assert_eq!(app.visibility(), Visibility::Fullscreen);
+        layers(&app, false);
+        app.backend.capture.observe(app.time(), false, true);
+        app.tick_with(|| panic!("must skip foreground during capture"))
+            .unwrap();
+        assert_eq!(app.visibility(), Visibility::Screenshot);
+        layers(&app, false);
+        app.signal("codex", "running");
+        app.command(Command::Visibility, at);
+        app.tick_with(|| panic!("manual hide")).unwrap();
+        assert_eq!(app.visibility(), Visibility::ManualHide);
+        layers(&app, false);
+        app.command(Command::Visibility, at);
+        app.tick_with_snapshot(|_, _| Foreground {
+            fullscreen: false,
+            executable: Some("Game.EXE".into()),
+        })
+        .unwrap();
+        assert_eq!(app.visibility(), Visibility::AppRule);
+        layers(&app, false);
+        app.action(Action::RemoveAppRule("game".into()));
+        app.tick_with_snapshot(|fullscreen, rules| {
+            assert!(fullscreen && !rules);
+            Foreground::default()
+        })
+        .unwrap();
+        layers(&app, true);
+        assert_eq!(
+            app.current.as_ref().unwrap().bubble_message(),
+            "Running a command…"
+        );
+        app.command(Command::Quit, at);
+        assert!(app.exiting && app.feed.is_none() && app.interval == 0);
+    }
+}
+
+#[test]
+fn codex_hooks_use_only_generic_labels_without_the_listener() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    assert!(app.feed.is_none());
+    for (name, tool, status, message) in [
+        ("PreModelRequest", "", "", "Thinking…"),
+        ("PreToolUse", "exec_command", "", "Running a command…"),
+        ("PreToolUse", "read_file", "", "Reading files…"),
+        ("PreToolUse", "apply_patch", "", "Editing files…"),
+        ("PreToolUse", "web_search", "", "Searching…"),
+        ("PostToolUse", "", "", "Reviewing results…"),
+        ("PostModelRequest", "", "failed", "Error"),
+        ("PreToolUse", "private-tool", "", "Working…"),
+    ] {
+        let payload = serde_json::json!({
+            "hook_event_name": name, "tool_name": tool, "status": status,
+            "prompt": "private", "cwd": "private", "reasoning": "private",
+            "tool_input": {"command":"private", "path":"private"},
+            "tool_response": "private", "detail": "private", "session_id": "private",
+        });
+        let state = sidestep_core::codex::signal(payload.to_string().as_bytes()).unwrap();
+        let index = activity::SIGNALS.iter().position(|s| *s == state).unwrap();
+        unsafe {
+            SendMessageW(app.receiver.0, native::SIGNAL, 1, (index + 1) as isize);
+        }
+        while let Some(n) = native::notice() {
+            app.dispatch(n).unwrap();
+        }
+        app.activity(app.time());
+        let a = app.current.as_ref().unwrap();
+        assert!(a.event.session.is_empty() && a.event.detail.is_empty() && !a.event.http);
+        assert!(!a.label.contains("private"));
+        assert_eq!(a.bubble_message(), message);
+    }
+    app.quit();
 }
 
 #[test]
@@ -493,7 +911,7 @@ fn hotkey_messages_persist_and_summon_without_changing_home() {
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();
     let mut a = fixture.app();
-    assert!(!a.hotkeys.bound(0) && !a.hotkeys.bound(1));
+    assert!(!a.backend.hotkeys.bound(0) && !a.backend.hotkeys.bound(1));
     a.action(Action::SetHotkey(0, "Ctrl+Alt+H".into()));
     a.action(Action::SetHotkey(1, "Ctrl+Shift+F8".into()));
     a.action(Action::SetHotkey(1, "Ctrl+Alt+H".into()));
@@ -502,8 +920,8 @@ fn hotkey_messages_persist_and_summon_without_changing_home() {
     a.quit();
     drop(a);
     let mut a = fixture.app();
-    let toggle = a.hotkeys.message(0);
-    let summon = a.hotkeys.message(1);
+    let toggle = a.backend.hotkeys.message(0);
+    let summon = a.backend.hotkeys.message(1);
     let send = |a: &mut App, (w, l)| {
         unsafe {
             SendMessageW(a.receiver.0, WM_HOTKEY, w, l);
@@ -523,16 +941,20 @@ fn hotkey_messages_persist_and_summon_without_changing_home() {
     a.draw_pet(a.pause_until + 100, 0.05, Some(home), false)
         .unwrap();
     assert_ne!(a.position.point().x, home.x);
+    a.action(Action::CycleSummonPause);
+    let before = a.time();
     send(&mut a, summon);
+    assert!((before + 2000..=a.time() + 2000).contains(&a.pause_until));
     a.tick_with(|| true).unwrap();
     assert!(a.visible && !visible(&a.pet));
     assert_eq!(a.position.point().x, home.x);
     a.action(Action::SetHotkey(0, String::new()));
     send(&mut a, toggle);
-    assert!(a.visible && !a.hotkeys.bound(0));
+    assert!(a.visible && !a.backend.hotkeys.bound(0));
     a.quit();
     let saved = Preferences::load(&fixture.0);
     assert_eq!(saved.summon_hotkey, "Ctrl+Shift+F8");
+    assert_eq!(saved.summon_pause_ms, 2000);
     assert!(saved.toggle_hotkey.is_empty());
 }
 
@@ -564,6 +986,16 @@ fn startup_choice_follows_this_copy_across_restart() {
         .contains("shell:startup"));
     assert_eq!(fs::read(&link).unwrap(), b"another app");
     restarted.quit();
+}
+
+#[test]
+fn drag_offset_never_wraps_to_the_opposite_monitor_edge() {
+    let drag = Drag { dx: 20, dy: -30 };
+    let at = drag.target(POINT {
+        x: i32::MAX - 10,
+        y: i32::MIN + 10,
+    });
+    assert_eq!((at.x, at.y), (i32::MAX, i32::MIN));
 }
 
 #[test]
@@ -729,12 +1161,20 @@ fn live_update() {
 
 #[test]
 fn pet_menu_survives_held_alt_and_accepts_selection() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_MENU, VK_RETURN};
     let _ole = native::Apartment::start().unwrap();
     let fixture = Fixture::new();
     let mut app = fixture.app();
     let h = app.receiver.0;
-    let at = app.position.point();
+    // Leave room below the popup and keep its rows away from the cursor
+    // without injecting mouse input or changing the user's cursor position.
+    let area = &app.position.area;
+    let left = native::pointer().is_some_and(|p| p.x < area.left.midpoint(area.right));
+    let at = POINT {
+        x: if left { area.right - 1 } else { area.left + 1 },
+        y: area.top + 1,
+    };
     app.dispatch(Notice::PetMenu(at)).unwrap();
     // Post only to this thread's test window. No physical input or global
     // keyboard state changes. Bound the native menu loop if selection fails.
@@ -742,28 +1182,54 @@ fn pet_menu_survives_held_alt_and_accepts_selection() {
         KillTimer(hwnd, id);
         EndMenu();
     }
-    unsafe {
-        assert_ne!(SetTimer(h, 43, 1200, Some(end)), 0);
-        for _ in 0..2 {
-            assert_ne!(
-                PostMessageW(h, WM_SYSKEYDOWN, VK_MENU as usize, 0x60380001),
-                0
-            );
+    // Inject only once TrackPopupMenuEx is pumping. A pending key sent
+    // before activation can be consumed while the menu owner is created.
+    thread_local! { static POSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    unsafe extern "system" fn select(hwnd: HWND, _: u32, id: usize, _: u32) {
+        // The receiver is a message-only window. Deliver the sequence to
+        // the active popup owner on this test thread, as Windows would.
+        let mut gui = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let thread = GetCurrentThreadId();
+        if GetGUIThreadInfo(thread, &mut gui) == 0
+            || gui.hwndMenuOwner.is_null()
+            || GetWindowThreadProcessId(gui.hwndMenuOwner, std::ptr::null_mut()) != thread
+        {
+            return;
         }
-        assert_ne!(
-            PostMessageW(h, WM_SYSKEYUP, VK_MENU as usize, 0xc0380001),
-            0
-        );
-        assert_ne!(PostMessageW(h, WM_KEYDOWN, VK_DOWN as usize, 1), 0);
-        assert_ne!(PostMessageW(h, WM_KEYDOWN, VK_RETURN as usize, 1), 0);
+        KillTimer(hwnd, id);
+        let repeat = (WM_SYSKEYDOWN, VK_MENU, 0x60380001);
+        let keys = [
+            repeat,
+            repeat,
+            (WM_SYSKEYUP, VK_MENU, 0xc0380001),
+            (WM_KEYDOWN, VK_DOWN, 1),
+            (WM_KEYDOWN, VK_RETURN, 1),
+        ];
+        POSTED.set(keys.into_iter().all(|(msg, key, flags)| {
+            PostMessageW(gui.hwndMenuOwner, msg, key as usize, flags) != 0
+        }));
+    }
+    unsafe {
+        assert_ne!(SetTimer(h, 43, 4000, Some(end)), 0);
+        assert_ne!(SetTimer(h, 44, 20, Some(select)), 0);
     }
     app = app.run_dialogs();
     unsafe {
         KillTimer(h, 43);
+        KillTimer(h, 44);
     }
+    assert!(POSTED.take(), "Menu input was not delivered");
+    assert_eq!(
+        menu::FILTERED_REPEATS.take(),
+        2,
+        "Alt repeats missed the popup filter"
+    );
     assert!(
         app.panel.as_ref().is_some_and(Dashboard::is_open),
-        "Alt repeat dismissed the pet menu before Open Sidestep could be selected"
+        "Open settings was not activated after the held Alt sequence"
     );
     app.quit();
 }
@@ -782,17 +1248,28 @@ fn tray_menu_keeps_activity_and_animation_live() {
     let at = app.position.point();
     let previous = app.last;
     app.dispatch(Notice::Tray(at)).unwrap();
+    // Start the observation interval in the menu loop, so that cold
+    // creation of native fonts and popup windows cannot use it up.
+    unsafe extern "system" fn trigger(hwnd: HWND, _: u32, id: usize, _: u32) {
+        KillTimer(hwnd, id);
+        PostMessageW(hwnd, native::SIGNAL, 1, 1);
+        SetTimer(hwnd, 42, 1100, Some(end));
+    }
     unsafe {
-        assert_ne!(PostMessageW(h, native::SIGNAL, 1, 1), 0);
-        assert_ne!(SetTimer(h, 42, 1100, Some(end)), 0);
+        assert_ne!(SetTimer(h, 42, 4000, Some(end)), 0);
+        assert_ne!(SetTimer(h, 44, 20, Some(trigger)), 0);
     }
     app = app.run_dialogs();
     unsafe {
         KillTimer(h, 42);
+        KillTimer(h, 44);
     }
     assert!(
         app.last >= previous + 350,
-        "Nested Win32 menu pump did not run"
+        "Nested Win32 menu pump did not run ({} ms elapsed, last tick {} ms, previous {} ms)",
+        app.time(),
+        app.last,
+        previous
     );
     assert_eq!(app.current.as_ref().unwrap().event.state.id, "working");
     assert!(visible(app.label.as_ref().unwrap()));

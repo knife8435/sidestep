@@ -1,16 +1,24 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Online per-user installer for a single, immutable release.
 //! Verification commands never enter the interactive installation path.
 #[path = "../download.rs"]
+#[cfg(windows)]
 mod download;
+#[cfg(windows)]
 mod payload;
 #[path = "../restart.rs"]
+#[cfg(windows)]
 mod restart;
+#[cfg(windows)]
 mod stage;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
 mod upgrade;
 
+#[cfg(windows)]
 use payload::{Pin, VerifiedExe};
+#[cfg(windows)]
 use std::{
     env,
     ffi::OsStr,
@@ -24,13 +32,16 @@ use std::{
     thread,
 };
 
+#[cfg(windows)]
 type Outcome<T> = Result<T, &'static str>;
 
+#[cfg(windows)]
 struct Transfer {
     data: Vec<u8>,
     received: Arc<AtomicUsize>,
 }
 
+#[cfg(windows)]
 impl Write for Transfer {
     fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
         self.data.extend_from_slice(chunk);
@@ -42,6 +53,7 @@ impl Write for Transfer {
     }
 }
 
+#[cfg(windows)]
 fn receive(
     pin: Pin,
     received: Arc<AtomicUsize>,
@@ -55,12 +67,14 @@ fn receive(
     pin.verify(transfer.data)
 }
 
+#[cfg(windows)]
 fn fetch(pin: Pin, received: Arc<AtomicUsize>) -> Outcome<VerifiedExe> {
     receive(pin, received, |size, dest| {
         download::fetch_release_exe(download::INSTALLED, size, dest)
     })
 }
 
+#[cfg(windows)]
 fn interactive(parent: Option<&OsStr>) -> Outcome<()> {
     let pin = Pin::embedded()?;
     let size = pin.bytes;
@@ -106,6 +120,7 @@ fn interactive(parent: Option<&OsStr>) -> Outcome<()> {
     )
 }
 
+#[cfg(windows)]
 fn finish(
     code: i32,
     installed: impl FnOnce() -> Outcome<()>,
@@ -122,6 +137,7 @@ fn finish(
     Ok(())
 }
 
+#[cfg(windows)]
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result = match args.as_slice() {
@@ -147,6 +163,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 mod tests {
     use super::*;
     use std::{
@@ -236,3 +253,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(not(windows))]
+fn main() {}

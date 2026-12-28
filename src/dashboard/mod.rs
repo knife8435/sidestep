@@ -13,6 +13,7 @@ use crate::sprites::{Book, PetEntry};
 #[cfg(test)]
 use ink::{bubble, caption};
 pub use ink::{bubble_with_sprite_color, caption_with_contrast};
+use sidestep_core::{colors::CustomColors, config::BubbleDuration};
 use std::path::PathBuf;
 pub use theme::is_dark;
 use windows_sys::Win32::Foundation::HWND;
@@ -34,19 +35,33 @@ pub struct View {
     pub hide_capture: bool,
     pub battery_saver: bool,
     pub app_hide_rules: Vec<String>,
+    pub app_rules_enabled: bool,
+    pub work_timeout_minutes: u32,
+    pub summon_pause_ms: u32,
     pub reduced_motion: String,
+    pub motion_reduced: bool,
     pub pet_opacity: i32,
     pub high_contrast: String,
     pub contrast: Option<crate::accessibility::ContrastColors>,
     pub hotkeys: [String; 2],
     pub hotkey_conflicts: [bool; 2],
     pub theme: String,
+    pub custom_colors: CustomColors,
+    pub theme_sample: Option<u32>,
+    pub language: String,
+    pub bubble_duration: BubbleDuration,
     pub labels: bool,
     pub speech_bubbles: bool,
     pub listening: bool,
     pub port: u16,
     pub linked: [bool; 3],
+    pub codex_details: bool,
     pub activity: Option<crate::activity::Activity>,
+    pub bubble_activity: Option<crate::activity::Activity>,
+    pub auto_update: bool,
+    pub update_busy: bool,
+    pub update_status: String,
+    pub update_action: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +74,9 @@ pub enum Action {
     ToggleFullscreen,
     ToggleCapture,
     ToggleBatterySaver,
+    ToggleAppRules,
+    CycleWorkTimeout,
+    CycleSummonPause,
     ToggleReducedMotion,
     ToggleHighContrast,
     SetOpacity(i32),
@@ -76,6 +94,14 @@ pub enum Action {
     SetPort(u16),
     Dock(i32),
     Theme(&'static str),
+    Language(&'static str),
+    SetCustomColor(usize, String),
+    ResetColors,
+    SetBubbleDuration(BubbleDuration),
+    AddCodexDetails,
+    CheckUpdates,
+    DownloadUpdate,
+    ToggleAutoUpdate,
     Select(String),
     Refresh,
     BrowseFile,

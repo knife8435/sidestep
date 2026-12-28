@@ -1,26 +1,24 @@
 //! The pet library keeps display-sized frames for just the selected pet. Source
 //! images and the decoder are released after import, selection or thumbnailing.
 mod animation;
-mod archive;
 mod atlas;
 mod raster;
-mod source;
 #[cfg(test)]
 mod tests;
 mod webp;
 
-use source::Pack;
+use sidestep_core::{
+    cadence::FrameCadence,
+    manifest::{is_archive, plain, Pack, MAX_FRAMES},
+};
 use std::collections::HashMap;
 use std::fs;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows_sys::{core::GUID, Win32::System::Com::CoCreateGuid};
 
 type Result<T> = std::result::Result<T, String>;
-const MAX_FRAMES: usize = 160;
-const PACK_LIMIT: usize = 64 * 1024 * 1024;
 
 fn io_err(e: std::io::Error) -> String {
     e.to_string()
@@ -39,15 +37,6 @@ pub(crate) fn unique() -> Result<String> {
         id.data3,
         u64::from_be_bytes(id.data4)
     ))
-}
-
-// FILE_ATTRIBUTE_REPARSE_POINT includes junctions in addition to symbolic links.
-fn plain(path: &Path) -> Result<fs::Metadata> {
-    let meta = fs::symlink_metadata(path).map_err(io_err)?;
-    if meta.file_attributes() & 0x400 != 0 {
-        return Err("Please import the original files instead of links.".into());
-    }
-    Ok(meta)
 }
 
 /// Top-down pixels in premultiplied BGRA order, ready for UpdateLayeredWindow.
@@ -81,6 +70,7 @@ pub fn startup() -> Result<()> {
     raster::startup()
 }
 
+#[cfg(test)]
 pub fn meadow() -> Result<Frame> {
     raster::background(include_bytes!("../../assets/pip/meadow.png"))
 }
@@ -88,7 +78,7 @@ pub fn meadow() -> Result<Frame> {
 struct Clip {
     id: u64,
     frames: Vec<Frame>,
-    ends: Vec<u64>,
+    cadence: FrameCadence,
 }
 
 impl Clip {
@@ -97,20 +87,18 @@ impl Clip {
         Self {
             id: ID.fetch_add(1, Ordering::Relaxed),
             frames: Vec::new(),
-            ends: Vec::new(),
+            cadence: FrameCadence::default(),
         }
     }
 
     fn add(&mut self, frame: Frame, delay: i32) {
-        let end = self.ends.last().copied().unwrap_or(0) + delay.clamp(33, 2000) as u64;
-        self.ends.push(end);
+        self.cadence.push(delay);
         self.frames.push(frame);
     }
 
     fn at(&self, elapsed: u64) -> &Frame {
         // Only nonempty clips can be installed in a book.
-        let t = elapsed % self.ends.last().unwrap();
-        &self.frames[self.ends.partition_point(|&end| end <= t)]
+        &self.frames[self.cadence.index_at(elapsed).unwrap()]
     }
 }
 
@@ -258,7 +246,7 @@ impl Library {
             .map(|entry| entry.path())
             .filter(|path| {
                 plain(path).is_ok_and(|meta| {
-                    (!managed && meta.is_dir()) || (meta.is_file() && source::is_archive(path))
+                    (!managed && meta.is_dir()) || (meta.is_file() && is_archive(path))
                 })
             })
             .take(512)

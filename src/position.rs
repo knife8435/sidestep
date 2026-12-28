@@ -1,6 +1,7 @@
 //! Map logical profile settings to a single monitor's physical work area.
 //! Centers account for odd sprite sides as well as negative screen origins.
 use crate::{config::Profile, motion::Motion};
+use sidestep_core::{placement::Home, platform::OverlayRect};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
@@ -112,17 +113,23 @@ impl Monitor {
     pub fn caption(&self, pet: POINT, side: i32, width: i32, height: i32) -> (POINT, bool) {
         let w = width.min(self.right - self.left);
         let h = height.min(self.bottom - self.top);
-        let x = (pet.x + (side - w) / 2)
-            .min(self.right - w - 2)
-            .max(self.left + 2)
+        let x = pet
+            .x
+            .saturating_add((side - w) / 2)
+            .min((self.right - w).saturating_sub(2))
+            .max(self.left.saturating_add(2))
             .min(self.right - w);
-        let above = pet.y - h - 1;
-        let below = above < self.top && self.bottom - pet.y - side > pet.y - self.top;
-        let y = if below { pet.y + side + 1 } else { above };
+        let above = i64::from(pet.y) - i64::from(h) - 1;
+        let below = above < i64::from(self.top) && self.bottom - pet.y - side > pet.y - self.top;
+        let y = if below {
+            i64::from(pet.y) + i64::from(side) + 1
+        } else {
+            above
+        };
         (
             POINT {
                 x,
-                y: y.clamp(self.top, self.bottom - h),
+                y: y.clamp(i64::from(self.top), i64::from(self.bottom - h)) as i32,
             },
             below,
         )
@@ -130,10 +137,13 @@ impl Monitor {
     pub fn save_drop(&self, profile: &mut Profile, at: POINT) {
         profile.screen = self.name.clone();
         profile.dock = 3;
-        profile.custom_x =
-            ((at.x - self.left) as f64 / (self.right - self.left) as f64).clamp(0., 1.);
-        profile.custom_y =
-            ((at.y - self.top) as f64 / (self.bottom - self.top) as f64).clamp(0., 1.);
+        // A captured drag can report a point outside this work area. Widen
+        // before subtracting a negative origin to avoid signed wraparound.
+        let fraction = |at: i32, start: i32, end: i32| {
+            ((f64::from(at) - f64::from(start)) / (f64::from(end) - f64::from(start))).clamp(0., 1.)
+        };
+        profile.custom_x = fraction(at.x, self.left, self.right);
+        profile.custom_y = fraction(at.y, self.top, self.bottom);
     }
 }
 
@@ -145,32 +155,21 @@ pub struct Placement {
 }
 impl Placement {
     pub fn new(area: Monitor, p: &Profile) -> Self {
-        let side = area.side(p.size());
-        let half = side / 2;
-        let inset = (24. * area.scale).round_ties_even() as i32;
-        let x = match p.dock {
-            0 => area.left + half + inset,
-            1 => area.left + (area.right - area.left) / 2,
-            2 => area.right - side + half - inset,
-            _ => {
-                area.left + ((area.right - area.left) as f64 * p.custom_x).round_ties_even() as i32
-            }
-        };
-        let y = if p.dock == 3 {
-            area.top + ((area.bottom - area.top) as f64 * p.custom_y).round_ties_even() as i32
-        } else {
-            area.bottom - side + half - (8. * area.scale).round_ties_even() as i32
-        };
-        let center = area.center(POINT { x, y }, side);
-        let mut motion = Motion::default();
-        motion.reset(
-            center.x as f64,
-            (area.left + half) as f64,
-            (area.right - side + half) as f64,
+        let center = Home::new(
+            OverlayRect {
+                x: area.left,
+                y: area.top,
+                width: area.right.saturating_sub(area.left),
+                height: area.bottom.saturating_sub(area.top),
+            },
+            area.scale,
+            p,
         );
+        let mut motion = Motion::default();
+        motion.reset(center.x as f64, center.min_x as f64, center.max_x as f64);
         Self {
             area,
-            side,
+            side: center.side,
             y: center.y,
             motion,
         }
@@ -186,6 +185,87 @@ impl Placement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_area_edges_do_not_wrap_on_tiny_displays() {
+        for origin in [i32::MIN, i32::MAX - 3] {
+            let monitor = Monitor {
+                name: String::new(),
+                left: origin,
+                top: origin,
+                right: origin + 3,
+                bottom: origin + 3,
+                scale: 6.,
+            };
+            for dock in 0..4 {
+                let mut profile = Profile::default();
+                profile.dock = dock;
+                let placed = Placement::new(monitor.clone(), &profile);
+                assert_eq!(placed.point().x, origin + 1);
+                let (caption, _) = monitor.caption(
+                    POINT {
+                        x: origin,
+                        y: origin,
+                    },
+                    3,
+                    120,
+                    40,
+                );
+                assert_eq!((caption.x, caption.y), (origin, origin));
+            }
+        }
+    }
+
+    #[test]
+    fn far_outside_drag_positions_clamp_to_the_correct_corner() {
+        let monitor = Monitor {
+            name: "secondary".into(),
+            left: -3840,
+            right: 0,
+            top: 1080,
+            bottom: 3240,
+            scale: 2.5,
+        };
+        let mut profile = Profile::default();
+        monitor.save_drop(
+            &mut profile,
+            POINT {
+                x: i32::MAX,
+                y: i32::MIN,
+            },
+        );
+        assert_eq!((profile.custom_x, profile.custom_y), (1., 0.));
+        let placed = Placement::new(monitor, &profile);
+        let point = placed.point();
+        assert_eq!(point.x - placed.side / 2 + placed.side, 0);
+        assert_eq!(point.y - placed.side / 2, 1080);
+    }
+
+    #[test]
+    fn odd_pet_and_caption_sizes_fit_tiny_high_dpi_work_areas() {
+        let mut p = Profile::default();
+        p.set_size(279);
+        for (width, height) in [(1, 1), (3, 137), (193, 3), (137, 193), (1201, 1001)] {
+            let monitor = Monitor {
+                name: "above left".into(),
+                left: -2800,
+                top: -2000,
+                right: -2800 + width,
+                bottom: -2000 + height,
+                scale: 6.,
+            };
+            let placed = Placement::new(monitor.clone(), &p);
+            let origin = POINT {
+                x: placed.point().x - placed.side / 2,
+                y: placed.point().y - placed.side / 2,
+            };
+            for (w, h) in [(1, 1), (17, 125), (199, 100), (2160, 520)] {
+                let (at, _) = monitor.caption(origin, placed.side, w, h);
+                assert!(at.x >= monitor.left && at.x + w.min(width) <= monitor.right);
+                assert!(at.y >= monitor.top && at.y + h.min(height) <= monitor.bottom);
+            }
+        }
+    }
 
     #[test]
     fn bubble_flips_and_clamps_on_secondary_monitor() {

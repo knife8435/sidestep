@@ -31,6 +31,56 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
+/// The canvas uses a single HWND. Announce keyboard navigation to listening
+/// UI Automation clients without creating fake child windows or taking focus.
+pub(super) fn announce_focus(hwnd: HWND, label: &str) {
+    use windows_sys::{
+        core::{s, IUnknown_Vtbl, BSTR, HRESULT},
+        Win32::{
+            Foundation::{SysAllocString, SysFreeString},
+            System::LibraryLoader::GetProcAddress,
+            UI::Accessibility::{
+                NotificationKind_Other, NotificationProcessing_MostRecent, UiaClientsAreListening,
+                UiaHostProviderFromHwnd,
+            },
+        },
+    };
+    type Notify = unsafe extern "system" fn(*mut std::ffi::c_void, i32, i32, BSTR, BSTR) -> HRESULT;
+    unsafe {
+        if cfg!(test) || GetFocus() != hwnd || UiaClientsAreListening() == 0 {
+            return;
+        }
+        // This optional notification API was added in Windows 10 1709.
+        let module = GetModuleHandleW(w!("uiautomationcore.dll"));
+        if module.is_null() {
+            return;
+        }
+        let Some(proc) = GetProcAddress(module, s!("UiaRaiseNotificationEvent")) else {
+            return;
+        };
+        let notify: Notify = std::mem::transmute(proc);
+        let mut provider = null_mut();
+        if UiaHostProviderFromHwnd(hwnd, &mut provider) < 0 || provider.is_null() {
+            return;
+        }
+        let text = SysAllocString(wide(label).as_ptr());
+        let id = SysAllocString(w!("Sidestep.Settings.Focus"));
+        if !text.is_null() && !id.is_null() {
+            notify(
+                provider,
+                NotificationKind_Other,
+                NotificationProcessing_MostRecent,
+                text,
+                id,
+            );
+        }
+        SysFreeString(text);
+        SysFreeString(id);
+        let vtable = *provider.cast::<*const IUnknown_Vtbl>();
+        ((*vtable).Release)(provider);
+    }
+}
+
 pub struct Editor {
     pub hwnd: HWND,
     font: Cell<HFONT>,
