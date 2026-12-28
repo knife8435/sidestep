@@ -55,6 +55,7 @@ fn example(theme: &str) -> View {
         size: 112,
         dock: 2,
         theme: theme.into(),
+        bubble_dark: theme == "Dark",
         language: "System".into(),
         labels: true,
         port: 47321,
@@ -138,6 +139,19 @@ fn numeric_rules_and_layout() {
     assert_eq!(ui.at((330, 405)), Some(Manage(2)));
     assert_eq!(ui.at((280, 405)), Some(Entry(2)));
     assert!(ui.area(Previous).is_some() && ui.area(Next).is_none());
+}
+
+#[test]
+fn transparent_follow_sprite_preserves_control_outline_contrast() {
+    use sidestep_core::colors::contrast;
+    for dark in [false, true] {
+        let c = Palette::resolve("Follow Sprite", dark, &Default::default(), None, None);
+        for surface in [c.card, c.paper] {
+            assert!(contrast(c.border, surface) >= 3.);
+            assert!(contrast(c.line, surface) >= 3.);
+            assert!(contrast(c.text, surface) >= 4.5);
+        }
+    }
 }
 
 #[test]
@@ -419,9 +433,14 @@ fn sprite_matched_bubbles_change_palette_and_high_contrast_falls_back() {
     board.push(Event::signal("codex", "working").unwrap(), 0);
     let active = board.latest(1).unwrap();
     let render = |sprite, contrast| {
-        super::bubble_with_sprite_color(active, sprite, 1.25, false, contrast, |w, _| {
-            (w / 2, false)
-        })
+        super::bubble_with_sprite_color(
+            active.caption(false),
+            sprite,
+            1.25,
+            false,
+            contrast,
+            |w, _| (w / 2, false),
+        )
         .unwrap()
     };
     let fallback = render(None, None);
@@ -724,6 +743,13 @@ fn preview_palette_uses_animation_sample_then_idle_sample_then_theme() {
     ui.sprite_color = blue.sprite_color();
     ui.sync_bubble();
     assert_ne!(ui.preview_bubble.as_ref().unwrap().pixels, idle_pixels);
+    ui.view.steady_bubble_colors = true;
+    ui.sync_bubble();
+    assert_eq!(ui.bubble_sample(), red.sprite_color());
+    assert_eq!(ui.preview_bubble.as_ref().unwrap().pixels, idle_pixels);
+    ui.view.theme_sample = None;
+    ui.sync_bubble();
+    assert_eq!(ui.preview_bubble.as_ref().unwrap().pixels, theme_pixels);
     ui.view.contrast = Some(crate::accessibility::ContrastColors::fallback(false));
     ui.sync_bubble();
     let high_contrast_pixels = ui.preview_bubble.as_ref().unwrap().pixels.clone();
@@ -745,6 +771,41 @@ fn preview_palette_uses_animation_sample_then_idle_sample_then_theme() {
     ui.view.pet_opacity = 100;
     ui.sync_preview_opacity();
     assert!(ui.opacity_frame.is_none());
+}
+
+#[test]
+fn steady_swatch_matches_bubble_pixels_even_with_a_transparent_idle_frame() {
+    let mut view = example("Custom");
+    view.custom_colors.set(2, "#ABCDEF");
+    view.steady_bubble_colors = true;
+    view.speech_bubbles = true;
+    view.bubble_activity = Some(crate::activity::Activity::idle());
+    let mut ui = layout(Page::Harnesses, &view);
+    let mut painter = Painter::new(null_mut()).unwrap();
+    for (sample, dark) in [
+        (None, false),
+        (None, true),
+        (Some(0xffdc6241), false),
+        (Some(0xffdc6241), true),
+    ] {
+        ui.view.theme_sample = sample;
+        ui.view.bubble_dark = dark;
+        ui.sprite_color = Some(0xff2244ff);
+        for contrast in [
+            None,
+            Some(crate::accessibility::ContrastColors::fallback(true)),
+        ] {
+            ui.view.contrast = contrast;
+            ui.colors = Palette::resolve("Custom", false, &view.custom_colors, sample, contrast);
+            ui.sync_bubble();
+            assert!(painter.render(&ui, 1., false));
+            // Probe the empty top padding inside the bubble, away from its border.
+            assert_eq!(
+                pixel(&painter, 1., 331., 252.),
+                pixel(&painter, 1., 192., 110.)
+            );
+        }
+    }
 }
 
 #[test]
@@ -831,6 +892,93 @@ fn codex_while_active_preview_tracks_the_running_sprite() {
 }
 
 #[test]
+fn combined_caption_controls_render_and_have_distinct_focus_targets() {
+    use crate::activity::{Board, Event};
+    let mut board = Board::default();
+    board.push(Event::signal("codex", "running").unwrap(), 0);
+    let book = PetEntry::pip().open(120, true).unwrap();
+    let mut painter = Painter::new(null_mut()).unwrap();
+    for mode in ["Follow Sprite", "Custom", "Contrast"] {
+        let mut view = example(mode);
+        view.contrast =
+            (mode == "Contrast").then(|| crate::accessibility::ContrastColors::fallback(true));
+        view.theme_sample = book.idle().sprite_color();
+        view.state_only_captions = true;
+        view.steady_bubble_colors = true;
+        view.speech_bubbles = true;
+        view.reduced_motion = "On".into();
+        view.high_contrast = if view.contrast.is_some() {
+            "On"
+        } else {
+            "System"
+        }
+        .into();
+        view.motion_reduced = true;
+        view.clear_on_hover = true;
+        view.linked[0] = true;
+        view.native_received[0] = true;
+        view.bubble_duration = DurationMode::WhileActive;
+        view.bubble_activity = board.latest(6000).cloned();
+        for (page, id) in [
+            (Page::Harnesses, SteadyColors),
+            (Page::Harnesses, StateOnly),
+            (Page::Harnesses, Connect(0)),
+            (Page::Pet, MoveHome),
+            (Page::Accessibility, ClearOnHover),
+        ] {
+            let mut ui = layout(page, &view);
+            ui.colors = Palette::resolve(
+                mode,
+                false,
+                &view.custom_colors,
+                view.theme_sample,
+                view.contrast,
+            );
+            ui.current = Some(book.at("working", 0).clone());
+            ui.focus = Some(id);
+            let Rect(x, y, w, h) = ui.area(id).unwrap();
+            for hit in &ui.hits {
+                let Rect(a, b, width, height) = hit.1;
+                assert!(
+                    hit.0 == id || x + w <= a || a + width <= x || y + h <= b || b + height <= y,
+                    "{id:?} overlaps {:?}",
+                    hit.0
+                );
+            }
+            for percent in [100, 200] {
+                let scale = percent as f32 / 100.;
+                ui.preview_scale = scale;
+                ui.sync_bubble();
+                assert!(ui.preview_bubble.as_ref().unwrap().height < (scale * 50.) as i32);
+                assert!(painter.render(&ui, scale, false));
+                export(&format!("{mode}-{id:?}-{percent}"), &painter);
+            }
+        }
+    }
+}
+
+#[test]
+fn harness_footer_tracks_native_delivery_on_focus_and_hover() {
+    let mut ui = layout(Page::Harnesses, &example("Light"));
+    ui.focus = Some(Connect(0));
+    ui.view.linked[0] = true;
+    assert_eq!(
+        ui.focus_label(ui.footer_control().unwrap()),
+        "Disconnect Codex · No native signal this run"
+    );
+    ui.view.native_received[1] = true;
+    ui.hover = Some(Connect(1));
+    assert_eq!(
+        ui.focus_label(ui.footer_control().unwrap()),
+        "Connect Claude Code · Native signal received this run"
+    );
+    ui.tab(false);
+    assert_eq!(ui.hover, None);
+    assert_eq!(ui.focus, Some(Connect(1)));
+    assert_eq!(ui.footer_control(), ui.focus);
+}
+
+#[test]
 fn keyboard_labels_identify_selected_options_and_shortcut_targets() {
     let mut ui = layout(Page::System, &example("Custom"));
     assert!(ui.focus_label(Theme(3)).contains("Selected"));
@@ -838,9 +986,14 @@ fn keyboard_labels_identify_selected_options_and_shortcut_targets() {
     assert!(ui.focus_label(Tab(Page::System)).contains("Selected"));
     ui.page = Page::Harnesses;
     ui.layout();
+    assert!(ui.area(StateOnly).is_some());
+    ui.focus = Some(StateOnly);
     assert!(ui.focus_label(Labels).contains("Selected"));
     ui.view.speech_bubbles = true;
     ui.view.labels = false;
+    ui.layout();
+    assert!(ui.area(StateOnly).is_none());
+    assert_eq!(ui.focus, Some(ActivityOff));
     assert!(ui.focus_label(ActivityOff).contains("Selected"));
     assert!(!ui.focus_label(Bubbles).contains("Selected"));
     ui.page = Page::Behavior;
@@ -1168,6 +1321,12 @@ fn rule_and_timing_actions_work_by_mouse_and_keyboard() {
         for (page, control, action) in [
             (Page::Rules, AppRules, Action::ToggleAppRules),
             (Page::Harnesses, WorkTimeout, Action::CycleWorkTimeout),
+            (Page::Harnesses, StateOnly, Action::ToggleStateOnly),
+            (
+                Page::Accessibility,
+                ClearOnHover,
+                Action::ToggleClearOnHover,
+            ),
             (Page::Accessibility, SummonPause, Action::CycleSummonPause),
         ] {
             probe.page(page);
@@ -1217,10 +1376,17 @@ fn activity_style_switches_and_remembers_bubbles_when_hidden() {
             view.labels = labels;
             view.speech_bubbles = bubbles;
             d.sync(view.clone());
+            assert_eq!(
+                layout(Page::Harnesses, &view).area(SteadyColors).is_some(),
+                labels && bubbles
+            );
         }
         view.labels = true;
         view.speech_bubbles = true;
         let ui = layout(Page::Harnesses, &view);
+        d.sync(view.clone());
+        probe.click_control(&ui, SteadyColors);
+        assert_eq!(d.take_actions(), [Action::ToggleSteadyColors]);
         for next in [
             DurationMode::WhileActive,
             DurationMode::AlwaysVisible,

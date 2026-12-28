@@ -5,6 +5,12 @@
 
 pub const MAX_RULES: usize = 64;
 
+/// Windows rules may retain legacy paths on disk. Only the filename is
+/// needed for matching, Settings and accessibility announcements.
+pub fn executable_leaf(value: &str) -> &str {
+    value.rsplit(['\\', '/']).next().unwrap_or_default()
+}
+
 /// Normalize an executable name or path to a case-insensitive image stem.
 ///
 /// Both `editor` and `C:\\Tools\\Editor.EXE` normalize to `editor`. Empty,
@@ -52,7 +58,7 @@ fn normalize_for(value: &str, target: Target) -> Option<String> {
         return None;
     }
     let leaf = match target {
-        Target::Windows => path.rsplit(['\\', '/']).next()?,
+        Target::Windows => executable_leaf(path),
         Target::MacOS | Target::Linux => path.rsplit('/').next()?,
     };
     if matches!(leaf, "" | "." | "..") {

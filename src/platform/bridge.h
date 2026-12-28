@@ -24,6 +24,9 @@ int sd_accessibility(void *desktop);
 int sd_set_hotkey(void *desktop, unsigned slot, unsigned key, unsigned mods);
 void sd_tray_tip(void *desktop, const char *detail);
 void sd_refresh_tray(void *desktop);
+#ifdef __APPLE__
+void sd_set_tray_status(void *desktop, const char *label);
+#endif
 void sd_set_tray_labels(void *desktop, const char *toggle, const char *summon, const char *quit);
 int sd_desktop_rect(void *desktop, sd_rect *rect);
 int sd_pointer(void *desktop, int *x, int *y);

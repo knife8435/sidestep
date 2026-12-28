@@ -6,6 +6,7 @@ use crate::{
     position::Monitor,
 };
 use sidestep_core::i18n::{self, tr};
+use sidestep_core::platform::Visibility as PetVisibility;
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
@@ -138,17 +139,26 @@ impl Item {
         Self::new(Command::None, "").enabled(false)
     }
 }
-fn tray_items(p: &Preferences, visible: bool, pet: &str, from_pet: bool) -> Vec<Item> {
+fn tray_items(
+    p: &Preferences,
+    visible: bool,
+    status: PetVisibility,
+    pet: &str,
+    from_pet: bool,
+) -> Vec<Item> {
+    let pet_row = status
+        .reason_key()
+        .filter(|_| !from_pet && visible)
+        .map_or_else(
+            || i18n::format("Current pet · {name}", &[("name", pet)]),
+            |key| tr(key).to_owned(),
+        );
     let mut items = vec![
         Item::new(
             Visibility,
             tr(if visible { "Hide pet" } else { "Show pet" }),
         ),
-        Item::new(
-            Command::None,
-            &i18n::format("Current pet · {name}", &[("name", pet)]),
-        )
-        .enabled(false),
+        Item::new(Command::None, &pet_row).enabled(false),
         Item::new(
             Labels,
             tr(if p.show_activity {
@@ -221,11 +231,12 @@ pub fn tray(
     at: POINT,
     p: &Preferences,
     visible: bool,
+    status: PetVisibility,
     pet: &str,
     colors: Palette,
     from_pet: bool,
 ) -> impl FnOnce() -> Command + 'static {
-    let items = tray_items(p, visible, pet, from_pet);
+    let items = tray_items(p, visible, status, pet, from_pet);
     move || {
         let _filter = from_pet.then(PetMenuFilter::install);
         popup(at, colors, items)
@@ -511,7 +522,7 @@ mod tests {
     fn tray_commands_and_pet_context() {
         let mut prefs = Preferences::default();
         let commands = |items: &[Item]| items.iter().map(|item| item.cmd).collect::<Vec<_>>();
-        let items = tray_items(&prefs, true, "Pip", false);
+        let items = tray_items(&prefs, true, PetVisibility::Idle, "Pip", false);
         assert_eq!(
             commands(&items),
             [Visibility, Command::None, Labels, Open, Quit]
@@ -520,7 +531,7 @@ mod tests {
         assert!(!items[1].enabled);
         assert_eq!(items[2].label, wide("Mute bubbles"));
         prefs.show_activity = false;
-        let items = tray_items(&prefs, false, "Pip", true);
+        let items = tray_items(&prefs, false, PetVisibility::ManualHide, "Pip", true);
         assert_eq!(items[0].cmd, Open);
         assert_eq!(items[1].label, wide("Show pet"));
         assert_eq!(items[3].label, wide("Unmute bubbles"));
@@ -528,11 +539,54 @@ mod tests {
     }
 
     #[test]
+    fn temporary_hide_reasons_leave_commands_and_pet_menu_intact() {
+        let prefs = Preferences::default();
+        for mask in 0..16 {
+            let visible = mask & 8 == 0;
+            let status = sidestep_core::platform::resolve_visibility(
+                visible,
+                mask & 4 != 0,
+                mask & 2 != 0,
+                mask & 1 != 0,
+            );
+            let items = tray_items(&prefs, visible, status, "Pip", false);
+            assert_eq!(
+                items.iter().map(|item| item.cmd).collect::<Vec<_>>(),
+                [Visibility, Command::None, Labels, Open, Quit]
+            );
+            assert_eq!(
+                items[0].label,
+                wide(if visible { "Hide pet" } else { "Show pet" })
+            );
+            assert!(!items[1].enabled);
+            assert_eq!(
+                items[1].label,
+                wide(match mask {
+                    1 => "Hidden by app rule",
+                    2..=3 => "Hidden in fullscreen",
+                    4..=7 => "Hidden during screenshot",
+                    _ => "Current pet · Pip",
+                })
+            );
+            assert_eq!(
+                tray_items(&prefs, visible, status, "Pip", true)[2].label,
+                wide("Current pet · Pip")
+            );
+        }
+    }
+
+    #[test]
     fn windows_native_menu_counts_and_ids() {
         for scale in [1., 1.5, 2.] {
             unsafe {
                 let mut ctx = Context::new(Palette::new(true), scale);
-                let items = tray_items(&Preferences::default(), true, "Pip", false);
+                let items = tray_items(
+                    &Preferences::default(),
+                    true,
+                    PetVisibility::Idle,
+                    "Pip",
+                    false,
+                );
                 let root = ctx.make(items);
                 assert!(!root.is_null());
                 assert_eq!(GetMenuItemCount(root), 5);

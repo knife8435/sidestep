@@ -150,6 +150,9 @@ pub struct Preferences {
     two_pets: bool,
     pub show_activity: bool,
     pub speech_bubbles: bool,
+    pub state_only_captions: bool,
+    pub clear_on_hover: bool,
+    pub steady_bubble_colors: bool,
     pub bubble_duration: BubbleDuration,
     pub work_timeout_minutes: u32,
     pub auto_hide: bool,
@@ -190,6 +193,9 @@ impl Default for Preferences {
             two_pets: false,
             show_activity: true,
             speech_bubbles: false,
+            state_only_captions: false,
+            clear_on_hover: false,
+            steady_bubble_colors: false,
             bubble_duration: BubbleDuration::default(),
             work_timeout_minutes: WORK_MINUTES[0],
             auto_hide: true,
@@ -388,6 +394,9 @@ impl Preferences {
             "AppRulesEnabled",
             "ShowActivity",
             "SpeechBubbles",
+            "StateOnlyCaptions",
+            "ClearOnHover",
+            "SteadyBubbleColors",
             "TwoPets",
             "Sound",
             "Naps",
@@ -1128,6 +1137,64 @@ mod tests {
                 (5, 700)
             );
             assert!(prefs.app_rules_enabled && !prefs.auto_update);
+        }
+    }
+
+    #[test]
+    fn migrated_display_flags_survive_bad_neighbors_and_invalid_hex() {
+        for primary in [r#""Size":90"#, r#""Primary":{"Dodge":false}"#] {
+            for invalid in ["null", "0", "[]", "{}", r#""false""#] {
+                let input = format!(
+                    r##"{{
+                    {primary}, "ShowActivity":false, "StateOnlyCaptions":true,
+                    "ClearOnHover":{invalid}, "SteadyBubbleColors":true,
+                    "CustomColors":{{"Accent":"#abc","Text":"12345💛",
+                                     "Panel":"fF00aa","Background":{invalid}}}
+                }}"##
+                );
+                let prefs = Preferences::parse(input.as_bytes()).unwrap();
+                assert!(!prefs.show_activity && !prefs.clear_on_hover);
+                assert!(prefs.state_only_captions && prefs.steady_bubble_colors);
+                assert_eq!(prefs.bubble_duration, BubbleDuration::Temporary);
+                assert_eq!(prefs.custom_colors.accent, "");
+                assert_eq!(prefs.custom_colors.text, "");
+                assert_eq!(prefs.custom_colors.background, "");
+                assert_eq!(prefs.custom_colors.panel, "#FF00AA");
+                let saved = serde_json::to_vec(&prefs).unwrap();
+                assert_eq!(Preferences::parse(&saved).unwrap(), prefs);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_display_flags_recover_independently() {
+        for (key, get) in [
+            (
+                "StateOnlyCaptions",
+                (|p: &Preferences| p.state_only_captions) as fn(&Preferences) -> bool,
+            ),
+            ("ClearOnHover", |p: &Preferences| p.clear_on_hover),
+            ("SteadyBubbleColors", |p: &Preferences| {
+                p.steady_bubble_colors
+            }),
+        ] {
+            let mut profile = serde_json::json!({"AutoUpdate": false});
+            for value in [
+                Value::Null,
+                true.into(),
+                1.into(),
+                "yes".into(),
+                false.into(),
+            ] {
+                if value != Value::Null {
+                    profile[key] = value.clone();
+                }
+                let parsed = Preferences::parse(&serde_json::to_vec(&profile).unwrap()).unwrap();
+                assert!(!parsed.auto_update);
+                assert_eq!(get(&parsed), value == Value::Bool(true), "{key}");
+                let saved = serde_json::to_vec(&parsed).unwrap();
+                assert_eq!(Preferences::parse(&saved).unwrap(), parsed);
+            }
         }
     }
 

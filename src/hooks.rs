@@ -511,7 +511,7 @@ fn reject_links(path: &Path) -> Result<()> {
             if err.kind() == io::ErrorKind::NotFound {
                 break;
             }
-            return Err(format!("{} ({})", err, cursor.display()));
+            return Err(io_err(err));
         }
         if flags & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(LINK.into());

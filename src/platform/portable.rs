@@ -8,7 +8,7 @@ use sidestep_core::{
     hotkeys::Chord,
     i18n::{set_language, tr},
     motion::Motion,
-    placement::Home,
+    placement::{Home, HoverClear},
     platform::{
         resolve_visibility, Accessibility, Foreground, OverlayImage, OverlayRect, PlatformBackend,
     },
@@ -24,7 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 #[repr(C)]
 struct Rect {
     x: i32,
@@ -64,6 +64,8 @@ extern "C" {
     fn sd_set_hotkey(desktop: Handle, slot: u32, key: u32, mods: u32) -> i32;
     fn sd_tray_tip(desktop: Handle, detail: *const c_char);
     fn sd_refresh_tray(desktop: Handle);
+    #[cfg(target_os = "macos")]
+    fn sd_set_tray_status(desktop: Handle, label: *const c_char);
     fn sd_set_tray_labels(
         desktop: Handle,
         toggle: *const c_char,
@@ -370,8 +372,11 @@ pub(super) fn run() -> Result<(), String> {
     let mut board = Board::default();
     let idle = Activity::idle();
     let mut activity = None;
+    #[cfg(target_os = "macos")]
+    let mut last_status = None;
     let mut probe = Probe::default();
     let mut movement = Motion::default();
+    let mut hover_clear = HoverClear::default();
     let clock = Instant::now();
     let mut last = 0;
     let mut drawn = None;
@@ -399,10 +404,27 @@ pub(super) fn run() -> Result<(), String> {
                 fullscreen = prefs.auto_hide && focus.fullscreen;
                 rule_hidden = hides_native_foreground(focus.executable.as_deref(), rules);
             }
-            area = host.work_area()?;
+            let next_area = host.work_area()?;
+            if area != next_area {
+                hover_clear.reset();
+            }
+            area = next_area;
         }
-        let draw = resolve_visibility(probe.visible(), capturing, fullscreen, rule_hidden).draws();
+        let visibility = resolve_visibility(probe.visible(), capturing, fullscreen, rule_hidden);
+        #[cfg(target_os = "macos")]
+        if last_status != Some(visibility) {
+            let label = visibility.reason_key().map_or_else(
+                || sidestep_core::i18n::format("Current pet · {name}", &[("name", "Pip")]),
+                |key| tr(key).to_owned(),
+            );
+            if let Ok(text) = CString::new(label) {
+                unsafe { sd_set_tray_status(host.handle(), text.as_ptr()) };
+            }
+            last_status = Some(visibility);
+        }
+        let draw = visibility.draws();
         if let Some(feed) = &feed {
+            board.advance(now);
             for (when, event) in feed.rx.try_iter() {
                 board.push_with_preferences(
                     event,
@@ -414,19 +436,16 @@ pub(super) fn run() -> Result<(), String> {
         let current = Activity::caption_at(&prefs, board.latest(now), &idle, now, draw);
         if activity != current.map(|a| a.order) {
             activity = current.map(|a| a.order);
-            host.tray_tip(current.map(|a| a.label.as_str()));
+            host.tray_tip(current.map(|a| a.display_label(prefs.state_only_captions)));
         }
         if draw {
-            let placement = Home::new(
-                OverlayRect {
-                    x: area.x,
-                    y: area.y,
-                    width: area.width,
-                    height: area.height,
-                },
-                1.,
-                &prefs.primary,
-            );
+            let work = OverlayRect {
+                x: area.x,
+                y: area.y,
+                width: area.width,
+                height: area.height,
+            };
+            let placement = Home::new(work, 1., &prefs.primary);
             let Home { side, y, .. } = placement;
             if home != Some(placement) || drawn.is_none() {
                 movement.reset(
@@ -436,9 +455,10 @@ pub(super) fn run() -> Result<(), String> {
                 );
                 home = Some(placement);
             }
-            if probe.hold_home(now, system) {
+            let pointer = probe.pointer(now, system, &prefs, || host.pointer());
+            if probe.hold_home(now, system) || !prefs.primary.dodge {
                 movement.settle_home();
-            } else if let Some((px, py)) = host.pointer().filter(|_| prefs.primary.dodge) {
+            } else if let Some((px, py)) = pointer {
                 movement.step(
                     dt,
                     f64::from(px),
@@ -456,13 +476,21 @@ pub(super) fn run() -> Result<(), String> {
                 width: side,
                 height: side,
             };
-            if drawn != Some(rect) {
+            let hover = pointer.filter(|_| HoverClear::enabled(&prefs, system.reduced_motion));
+            if hover_clear.update(rect, work, 1., hover) {
+                if drawn.take().is_some() {
+                    host.hide_overlay(&mut overlay);
+                }
+            } else if drawn != Some(rect) {
                 let alpha = ((prefs.pet_opacity.clamp(35, 100) * 255 + 50) / 100) as u8;
                 host.draw_overlay(&mut overlay, image, rect, true, alpha)?;
                 drawn = Some(rect);
             }
-        } else if drawn.take().is_some() {
-            host.hide_overlay(&mut overlay);
+        } else {
+            hover_clear.reset();
+            if drawn.take().is_some() {
+                host.hide_overlay(&mut overlay);
+            }
         }
         thread::sleep(Duration::from_millis(Probe::delay(
             power || system.reduced_motion,

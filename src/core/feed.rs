@@ -474,6 +474,29 @@ mod tests {
     }
 
     #[test]
+    fn harness_spacing_variants_cannot_forward_private_detail() {
+        let feed = Feed::open(0, || {}).unwrap();
+        for (name, expected) in [
+            ("Codex  Desktop", "codex"),
+            ("CLAUDE  CODE", "claude"),
+            ("Codex   CLI", "codex"),
+            ("CodexDesktop", "codex"),
+            ("CodexCLI", "codex"),
+            ("ClaudeCode", "claude"),
+            ("claude.code", "claude"),
+            ("codex__desktop", "codex"),
+        ] {
+            let body = serde_json::json!({
+                "source": name, "state": "running", "detail": "sentinel command"
+            });
+            assert!(send(feed.port, "", &body.to_string()).ends_with(r#"{"ok":true}"#));
+            let (_, event) = feed.rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert!(event.detail.is_empty());
+            assert_eq!(event.source, expected);
+        }
+    }
+
+    #[test]
     fn harness_ingress_keeps_only_fixed_status_messages() {
         let feed = Feed::open(0, || {}).unwrap();
         let receive = |source, state, detail| {

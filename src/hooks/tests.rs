@@ -227,6 +227,15 @@ fn hook_executable_names_match_the_distribution() {
 }
 
 #[test]
+fn unreadable_hook_ancestor_does_not_expose_the_profile_path() {
+    let fixture = Fixture::new();
+    let invalid = fixture.root.join("sentinel".repeat(40)).join("hooks.json");
+    let error = reject_links(&invalid).unwrap_err();
+    assert!(!error.contains("sentinel"));
+    assert!(!error.contains(&*fixture.root.to_string_lossy()));
+}
+
+#[test]
 fn paths_are_pure_and_local() {
     let home = Path::new(r"C:\Synthetic user");
     assert_eq!(

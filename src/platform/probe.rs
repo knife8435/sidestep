@@ -63,6 +63,21 @@ impl Probe {
         flags.reduced_motion || now < self.summon_until
     }
 
+    pub(super) fn pointer(
+        &self,
+        now: u64,
+        flags: Accessibility,
+        prefs: &Preferences,
+        read: impl FnOnce() -> Option<(i32, i32)>,
+    ) -> Option<(i32, i32)> {
+        let moving = prefs.primary.dodge && !self.hold_home(now, flags);
+        if moving || sidestep_core::placement::HoverClear::enabled(prefs, flags.reduced_motion) {
+            read()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn delay(saving: bool, moving: bool, draw: bool) -> u64 {
         u64::from(interval(saving, moving && draw, draw, false))
     }
@@ -75,6 +90,41 @@ mod tests {
         activity::{Activity, Board, Event},
         config::BubbleDuration,
     };
+
+    #[test]
+    fn stationary_ticks_read_the_pointer_only_when_clearing_is_enabled() {
+        let mut probe = Probe::default();
+        let mut prefs = Preferences::default();
+        let reduced = Accessibility {
+            reduced_motion: true,
+            high_contrast: false,
+        };
+        let normal = Accessibility::default();
+        assert_eq!(
+            probe.pointer(0, reduced, &prefs, || panic!("unexpected poll")),
+            None
+        );
+        prefs.primary.dodge = false;
+        assert_eq!(
+            probe.pointer(0, normal, &prefs, || panic!("unexpected poll")),
+            None
+        );
+        prefs.clear_on_hover = true;
+        assert_eq!(
+            probe.pointer(0, normal, &prefs, || Some((7, 9))),
+            Some((7, 9))
+        );
+        prefs.primary.dodge = true;
+        probe.commands(0, 2, &prefs);
+        assert_eq!(
+            probe.pointer(1, normal, &prefs, || panic!("poll during pause")),
+            None
+        );
+        assert_eq!(
+            probe.pointer(1, reduced, &prefs, || Some((5, 6))),
+            Some((5, 6))
+        );
+    }
 
     #[test]
     fn focus_is_resampled_after_screenshot_show_and_summon() {
@@ -155,9 +205,13 @@ mod tests {
         );
         let active = board.latest(0);
         let tip = |prefs: &Preferences, now, draw| {
-            Activity::caption_at(prefs, active, &idle, now, draw).map(|a| a.label.as_str())
+            Activity::caption_at(prefs, active, &idle, now, draw)
+                .map(|a| a.display_label(prefs.state_only_captions))
         };
         assert!(!tip(&prefs, 0, true).unwrap().contains("external message"));
+        assert!(tip(&prefs, 0, true).unwrap().contains("Codex"));
+        prefs.state_only_captions = true;
+        assert_eq!(tip(&prefs, 0, true), Some("Reading files"));
         assert_eq!(tip(&prefs, 5500, true), None);
         prefs.speech_bubbles = true;
         prefs.bubble_duration = BubbleDuration::WhileActive;

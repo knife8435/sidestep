@@ -19,6 +19,7 @@ static const OSType signature = 'Side';
     unsigned pressed;
     EventHandlerRef handler;
     NSStatusItem *tray;
+    NSMenuItem *statusRow;
 }
 - (void)toggle:(id)sender;
 - (void)summon:(id)sender;
@@ -334,10 +335,19 @@ void sd_set_tray_labels(void *desktop, const char *toggle, const char *summon, c
         SidestepDesktop *s = (__bridge SidestepDesktop *)desktop;
         NSMenu *menu = [[NSMenu alloc] init];
         menu_item(menu, s, [NSString stringWithUTF8String:toggle] ?: @"Show / Hide", @selector(toggle:));
+        s->statusRow = [menu addItemWithTitle:@"" action:NULL keyEquivalent:@""];
+        s->statusRow.enabled = NO;
         menu_item(menu, s, [NSString stringWithUTF8String:summon] ?: @"Summon Pip", @selector(summon:));
         [menu addItem:NSMenuItem.separatorItem];
         menu_item(menu, s, [NSString stringWithUTF8String:quit] ?: @"Quit", @selector(quit:));
         s->tray.menu = menu;
+    }
+}
+
+void sd_set_tray_status(void *desktop, const char *label) {
+    @autoreleasepool {
+        SidestepDesktop *s = (__bridge SidestepDesktop *)desktop;
+        s->statusRow.title = [NSString stringWithUTF8String:label] ?: @"";
     }
 }
 

@@ -89,6 +89,22 @@ pub fn contrast_palette(background: u32, text: u32, accent: u32) -> BubblePalett
     }
 }
 
+/// Never inspect a frame that cannot affect the chosen bubble palette.
+pub fn bubble_sample(
+    steady: bool,
+    high_contrast: bool,
+    idle: impl FnOnce() -> Option<u32>,
+    current: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
+    if high_contrast {
+        None
+    } else if steady {
+        idle()
+    } else {
+        current().or_else(idle)
+    }
+}
+
 /// Derive sprite-matched colors while retaining the caller's theme palette as
 /// the safe fallback. High-contrast mode deliberately returns the supplied
 /// system palette unchanged so Windows' contrast choices remain authoritative.
@@ -284,6 +300,52 @@ mod tests {
         assert_eq!(sample_bgra(1, 1, &[0, 0, 0]), None);
         assert_eq!(sample_bgra(2, 2, &[0; 8]), None);
         assert_eq!(sample_bgra(1, 1, &[0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn missing_current_sample_uses_idle_before_theme_in_frame_mode() {
+        let idle = || Some(0xffff00ff);
+        for pixels in [&[0; 4][..], &[255; 3], &[]] {
+            let sample = || sample_bgra(1, 1, pixels);
+            assert_eq!(bubble_sample(false, false, idle, sample), idle());
+            assert_eq!(bubble_sample(false, false, || None, sample), None);
+        }
+        for color in [0xff000000u32, 0xffffffff, 0xff00ff00] {
+            let sample = || sample_bgra(1, 1, &color.to_le_bytes());
+            assert_eq!(bubble_sample(false, false, idle, sample), Some(color));
+            assert_eq!(bubble_sample(true, false, idle, sample), idle());
+        }
+    }
+
+    #[test]
+    fn steady_sampling_is_lazy_and_transparent_idle_keeps_the_theme() {
+        let red = sample_bgra(1, 1, &[0, 0, 255, 255]);
+        let blue = sample_bgra(1, 1, &[255, 0, 0, 255]);
+        let transparent = sample_bgra(1, 1, &[0; 4]);
+        let palette = |steady, current| {
+            derive_palette(
+                bubble_sample(steady, false, || red, || current),
+                false,
+                false,
+                fallback(),
+            )
+        };
+        assert_ne!(palette(false, red), palette(false, blue));
+        assert_eq!(palette(true, red), palette(true, blue));
+        let skip = || panic!("unexpected frame sample");
+        assert_eq!(bubble_sample(false, false, skip, || blue), blue);
+        assert_eq!(
+            derive_palette(
+                bubble_sample(true, false, || transparent, skip),
+                false,
+                false,
+                fallback()
+            ),
+            fallback()
+        );
+        for steady in [true, false] {
+            assert_eq!(bubble_sample(steady, true, skip, skip), None);
+        }
     }
 
     #[test]

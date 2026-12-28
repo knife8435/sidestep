@@ -28,6 +28,7 @@ use crate::{
     update::Updater,
 };
 use sidestep_core::i18n::{self, tr};
+use sidestep_core::placement::HoverClear;
 use sidestep_core::platform::{
     resolve_visibility, Foreground, OverlayImage, OverlayRect, PlatformBackend, Visibility,
 };
@@ -66,6 +67,7 @@ pub struct App {
     book: Book,
     playback: Playback,
     position: Placement,
+    hover_clear: HoverClear,
     pet: Layer,
     label: Option<Layer>,
     caption: Option<Frame>,
@@ -75,6 +77,7 @@ pub struct App {
     // The tray and Settings always report the user's choice independently of
     // whether the foreground window temporarily suppresses both layers.
     visible: bool,
+    show_pending: bool,
     fullscreen: bool,
     app_rule_hidden: bool,
     reduced_motion: bool,
@@ -98,6 +101,7 @@ pub struct App {
     bubble_expiry: Option<u64>,
     feed: Option<Feed>,
     links: [bool; 3],
+    receipts: activity::NativeReceipts,
     codex_details: bool,
     startup: Option<Registration>,
     run_at_startup: bool,
@@ -172,6 +176,7 @@ impl App {
             book,
             playback: Playback::default(),
             position,
+            hover_clear: HoverClear::default(),
             pet,
             label: None,
             caption: None,
@@ -179,6 +184,7 @@ impl App {
             caption_below: false,
             caption_color: None,
             visible: true,
+            show_pending: false,
             fullscreen: false,
             app_rule_hidden: false,
             reduced_motion: false,
@@ -202,6 +208,7 @@ impl App {
             bubble_expiry: None,
             feed: None,
             links: [false; 3],
+            receipts: activity::NativeReceipts::default(),
             codex_details: false,
             startup,
             run_at_startup: false,
@@ -303,33 +310,58 @@ impl App {
     fn owner(&self) -> HWND {
         self.panel.as_ref().map_or(null_mut(), Dashboard::hwnd)
     }
+    fn theme_sample(&self) -> Option<u32> {
+        if self.contrast.is_some() {
+            None
+        } else {
+            self.book.idle().sprite_color()
+        }
+    }
+    fn bubble_color(&self, frame: &Frame) -> Option<u32> {
+        crate::sprite_color::bubble_sample(
+            self.options.steady_bubble_colors,
+            self.contrast.is_some(),
+            || self.book.idle().sprite_color(),
+            || frame.sprite_color(),
+        )
+    }
     fn ui_palette(&self) -> dashboard::theme::Palette {
         dashboard::theme::Palette::resolve(
             &self.options.theme,
             self.dark,
             &self.options.custom_colors,
-            self.book.idle().sprite_color(),
+            self.theme_sample(),
             self.contrast,
         )
     }
 
     fn sync(&self) {
-        let Some(d) = &self.panel else { return };
+        if let Some(d) = &self.panel {
+            d.sync(self.view());
+        }
+    }
+    fn view(&self) -> View {
         let p = &self.options.primary;
-        d.sync(View {
+        View {
             pets: self.library.pets.clone(),
             selected: p.pet.clone(),
             visible: self.visible,
             auto_hide: self.options.auto_hide,
             hide_capture: self.options.hide_during_capture,
             battery_saver: self.options.battery_saver,
-            app_hide_rules: self.options.app_hide_rules.clone(),
+            app_hide_rules: self
+                .options
+                .app_hide_rules
+                .iter()
+                .map(|rule| crate::app_rules::executable_leaf(rule).to_owned())
+                .collect(),
             app_rules_enabled: self.options.app_rules_enabled,
             work_timeout_minutes: self.options.work_timeout_minutes,
             summon_pause_ms: self.options.summon_pause_ms,
             reduced_motion: self.options.reduced_motion.clone(),
             motion_reduced: self.reduced_motion,
             pet_opacity: self.options.pet_opacity,
+            clear_on_hover: self.options.clear_on_hover,
             high_contrast: self.options.high_contrast.clone(),
             contrast: self.contrast,
             hotkeys: [
@@ -349,22 +381,28 @@ impl App {
             dock: p.dock,
             theme: self.options.theme.clone(),
             custom_colors: self.options.custom_colors.clone(),
-            theme_sample: self.book.idle().sprite_color(),
+            theme_sample: self.theme_sample(),
+            bubble_dark: self.dark,
             language: self.options.language.clone(),
             bubble_duration: self.options.bubble_duration,
+            steady_bubble_colors: self.options.steady_bubble_colors,
             labels: self.options.show_activity,
             speech_bubbles: self.options.speech_bubbles,
+            state_only_captions: self.options.state_only_captions,
             listening: self.feed.is_some(),
             port: self.options.local_api_port,
             linked: self.links,
+            native_received: self.receipts.flags(),
             codex_details: self.codex_details,
-            activity: self.current.clone(),
-            bubble_activity: self.bubble_at(self.time()).cloned(),
+            activity: self.current.as_ref().map(|a| a.for_preview(true)),
+            bubble_activity: self
+                .bubble_at(self.time())
+                .map(|a| a.for_preview(self.options.state_only_captions)),
             auto_update: self.options.auto_update,
             update_busy: self.updates.busy(),
             update_status: self.updates.status(),
             update_action: self.updates.action(),
-        });
+        }
     }
     pub fn show(&mut self) {
         if self.exiting {
@@ -416,6 +454,7 @@ impl App {
     }
 
     fn anchor(&mut self) {
+        self.hover_clear.reset();
         let p = &self.options.primary;
         self.position = Placement::new(Monitor::selected(&p.screen), p);
         self.clear_caption();
@@ -432,6 +471,8 @@ impl App {
         self.book = book;
         if switching {
             self.anchor();
+        } else {
+            self.clear_caption();
         }
         if greet {
             self.welcome = self.time().saturating_add(730);
@@ -610,6 +651,7 @@ impl App {
     }
     fn toggle(&mut self) {
         self.visible = !self.visible;
+        self.show_pending = self.visible;
         self.next_fullscreen = 0;
         if self.visible {
             self.anchor();
@@ -620,11 +662,13 @@ impl App {
             self.capturing = false;
             self.backend.capture.pause();
             self.hide_layers();
+            self.update_tray_status(self.time(), false);
         }
         self.sync();
         self.wake();
     }
     fn hide_layers(&mut self) {
+        self.hover_clear.reset();
         self.drag = None;
         self.backend.hide_overlay(&mut self.pet);
         self.clear_caption();
@@ -649,6 +693,7 @@ impl App {
             // Summon is an explicit show request. Keep the saved monitor and
             // home, and let the pet sit still briefly if the cursor is there.
             self.release(None);
+            self.show_pending |= !self.visible;
             self.visible = true;
             self.next_fullscreen = 0;
             self.anchor();
@@ -662,6 +707,21 @@ impl App {
         self.options.primary.dock = index;
         self.anchor();
         self.finish_resize();
+        self.changed();
+    }
+    fn move_home(&mut self, dx: i32, dy: i32) {
+        let area = &self.position.area;
+        let profile = &mut self.options.primary;
+        let Some((x, y)) =
+            sidestep_core::placement::Home::offset(area.work_area(), area.scale, profile, dx, dy)
+        else {
+            return;
+        };
+        area.save_drop(profile, POINT { x, y });
+        self.position = Placement::new(area.clone(), profile);
+        self.hover_clear.reset();
+        self.clear_caption();
+        self.pause_until = self.options.summon_deadline(self.time());
         self.changed();
     }
     fn grab(&mut self, p: POINT) {
@@ -736,6 +796,7 @@ impl App {
         }
     }
     fn drain_feed(&mut self) {
+        self.board.advance(self.time());
         while let Some((when, event)) = self.feed.as_ref().and_then(|f| f.rx.try_recv().ok()) {
             let ms = when.saturating_duration_since(self.clock).as_millis() as u64;
             self.receive(event, ms);
@@ -778,12 +839,13 @@ impl App {
             self.current.as_ref(),
             &self.idle_activity,
             now,
-            self.visibility().draws(),
+            self.captions_allowed(),
         );
         let order = status.map(|a| a.order);
         if force || self.tray_order != order {
             self.tray_order = order;
-            self.backend.tray_tip(status.map(|a| a.label.as_str()));
+            self.backend
+                .tray_tip(status.map(|a| a.display_label(self.options.state_only_captions)));
         }
     }
     fn clear_caption(&mut self) {
@@ -804,13 +866,18 @@ impl App {
             }
         });
     }
+    // Hide pauses the desktop probes. On Show, wait for their first fresh
+    // result before restoring text in Settings or on the tray.
+    fn captions_allowed(&self) -> bool {
+        !self.show_pending && self.visibility().draws()
+    }
     fn bubble_at(&self, now: u64) -> Option<&Activity> {
         Activity::caption_at(
             &self.options,
             self.current.as_ref(),
             &self.idle_activity,
             now,
-            true,
+            self.captions_allowed(),
         )
     }
     fn draw_caption(&mut self, at: POINT, now: u64, sprite_color: Option<u32>) {
@@ -819,7 +886,7 @@ impl App {
             self.current.as_ref(),
             &self.idle_activity,
             now,
-            self.drag.is_none(),
+            self.captions_allowed() && self.drag.is_none(),
         );
         let Some(active) = active else {
             if let Some(label) = &mut self.label {
@@ -845,7 +912,7 @@ impl App {
             {
                 self.caption_color = sprite_color;
                 self.caption = dashboard::bubble_with_sprite_color(
-                    active,
+                    active.caption(self.options.state_only_captions),
                     sprite_color,
                     area.scale as f32,
                     self.dark,
@@ -859,10 +926,11 @@ impl App {
                 );
             }
         } else if self.caption.is_none() {
+            let text = active.caption(self.options.state_only_captions);
             self.caption = dashboard::caption_with_contrast(
-                &active.label,
-                &active.event.detail,
-                active.event.state.id,
+                text.label,
+                text.detail,
+                text.state,
                 area.scale as f32,
                 self.contrast,
             );
@@ -932,7 +1000,6 @@ impl App {
         if self.save.due.is_some_and(|due| now >= due) {
             self.flush();
         }
-        self.activity(now);
         let was_capturing = self.capturing;
         let was_suppressed = was_capturing || self.fullscreen || self.app_rule_hidden;
         self.capturing = self.visible
@@ -963,6 +1030,8 @@ impl App {
                 crate::app_rules::hides_foreground(snapshot.executable.as_deref(), rules);
         }
         let suppressed = self.capturing || self.fullscreen || self.app_rule_hidden;
+        let resumed = std::mem::take(&mut self.show_pending);
+        self.activity(now);
         if suppressed != was_suppressed {
             if suppressed {
                 self.hide_layers();
@@ -970,6 +1039,9 @@ impl App {
                 self.anchor();
                 self.finish_resize();
             }
+        }
+        if resumed || suppressed != was_suppressed {
+            self.sync();
         }
         let draw = self.visibility().draws();
         self.update_tray_status(now, false);
@@ -1081,6 +1153,28 @@ impl App {
             x: center.x - draw_side / 2,
             y: center.y - draw_side / 2,
         };
+        let rect = OverlayRect {
+            x: at.x,
+            y: at.y,
+            width: draw_side,
+            height: draw_side,
+        };
+        let hover = pointer.filter(|_| {
+            !modifier
+                && self.drag.is_none()
+                && HoverClear::enabled(&self.options, self.reduced_motion)
+        });
+        if self.hover_clear.update(
+            rect,
+            selected.area.work_area(),
+            selected.area.scale,
+            hover.map(|p| (p.x, p.y)),
+        ) {
+            // Keep the visible timer for pointer exit and modifier interaction.
+            self.backend.hide_overlay(&mut self.pet);
+            self.clear_caption();
+            return Ok(false);
+        }
         self.backend.draw_overlay(
             &mut self.pet,
             OverlayImage {
@@ -1088,21 +1182,15 @@ impl App {
                 height: frame.height,
                 bgra: &frame.pixels,
             },
-            OverlayRect {
-                x: at.x,
-                y: at.y,
-                width: draw_side,
-                height: draw_side,
-            },
+            rect,
             self.book.pixel_art,
             accessibility::opacity_alpha(self.options.pet_opacity),
         )?;
         let sprite_color = (self.options.speech_bubbles
             && self.options.show_activity
-            && self.contrast.is_none()
             && self.drag.is_none()
             && self.bubble_at(now).is_some())
-        .then(|| frame.sprite_color())
+        .then(|| self.bubble_color(frame))
         .flatten();
         self.draw_caption(at, now, sprite_color);
         Ok(direction != 0 || self.drag.is_some())
@@ -1128,6 +1216,16 @@ impl App {
                 .is_ok_and(|path| hooks::codex_details(&path, &exe));
         }
         self.sync();
+    }
+    fn connection_changed(&mut self, index: usize, disconnected: bool) {
+        let Some(&agent) = AGENTS.get(index).filter(|_| index < self.links.len()) else {
+            return;
+        };
+        self.receipts.reset(index);
+        if disconnected {
+            self.signal(agent, "idle");
+        }
+        self.read_links();
     }
     fn connect(&mut self, index: usize) -> Result<(), String> {
         let Some(&linked) = self.links.get(index) else {
@@ -1172,10 +1270,7 @@ impl App {
                     app.hook_error(error);
                     return;
                 }
-                if linked {
-                    app.signal(agent, "idle");
-                }
-                app.read_links();
+                app.connection_changed(index, linked);
                 let result = if linked {
                     i18n::format(
                         "Removed Sidestep hooks. Restart {name} to reload settings.",
@@ -1222,7 +1317,7 @@ impl App {
                 if yes {
                     match hooks::change_codex_details(&path, &exe, true) {
                         Ok(()) => {
-                            app.read_links();
+                            app.connection_changed(0, false);
                             app.notify(tr("Review the new hooks in Codex Settings › Hooks or /hooks."), false);
                         }
                         Err(error) => app.hook_error(error),
@@ -1294,6 +1389,11 @@ impl App {
                 self.options.pet_opacity = i32::from(crate::accessibility::clamp_opacity(value));
                 self.changed();
             }
+            ToggleClearOnHover => {
+                self.options.clear_on_hover = !self.options.clear_on_hover;
+                self.hover_clear.reset();
+                self.changed();
+            }
             AddAppRule => {
                 if self.options.app_hide_rules.len() >= crate::app_rules::MAX_RULES {
                     self.notify(tr("Sidestep can store up to 64 app rules."), true);
@@ -1322,7 +1422,9 @@ impl App {
                 );
             }
             RemoveAppRule(rule) => {
-                self.options.app_hide_rules.retain(|saved| saved != &rule);
+                self.options
+                    .app_hide_rules
+                    .retain(|saved| crate::app_rules::executable_leaf(saved) != rule);
                 self.next_fullscreen = 0;
                 self.changed();
             }
@@ -1360,13 +1462,23 @@ impl App {
             ToggleLabels => {
                 self.options.show_activity = !self.options.show_activity;
                 self.clear_caption();
+                self.update_tray_status(self.time(), false);
                 self.changed();
+            }
+            ToggleStateOnly => {
+                if self.options.show_activity {
+                    self.options.state_only_captions = !self.options.state_only_captions;
+                    self.clear_caption();
+                    self.update_tray_status(self.time(), true);
+                    self.changed();
+                }
             }
             SetActivityStyle { labels, bubbles } => {
                 self.options.show_activity = labels;
                 self.options.speech_bubbles = bubbles;
                 self.track_bubble_expiry();
                 self.clear_caption();
+                self.update_tray_status(self.time(), false);
                 self.changed();
             }
             ToggleApi => {
@@ -1406,9 +1518,11 @@ impl App {
             }
             FinishResize => self.finish_resize(),
             Dock(i) => self.dock(i),
+            MoveHome(dx, dy) => self.move_home(dx, dy),
             Theme(name) => {
                 self.options.theme = name.into();
                 self.apply_accessibility();
+                self.clear_caption();
                 self.changed();
             }
             Language(name) => {
@@ -1424,12 +1538,21 @@ impl App {
             }
             SetCustomColor(field, input) => {
                 if self.options.custom_colors.set(field, &input) {
+                    self.clear_caption();
                     self.changed();
                 }
             }
             ResetColors => {
                 self.options.custom_colors = Default::default();
+                self.clear_caption();
                 self.changed();
+            }
+            ToggleSteadyColors => {
+                if self.options.show_activity && self.options.speech_bubbles {
+                    self.options.steady_bubble_colors = !self.options.steady_bubble_colors;
+                    self.clear_caption();
+                    self.changed();
+                }
             }
             SetBubbleDuration(mode) => {
                 self.options.bubble_duration = mode;
@@ -1642,7 +1765,12 @@ impl App {
             Notice::Tick => self.tick()?,
             Notice::Show => self.show(),
             Notice::Hotkey(w, l) => self.hotkey(w, l),
-            Notice::Signal(agent, state) => self.signal(agent, state),
+            Notice::Signal(agent, state) => {
+                if self.receipts.record(agent, state) {
+                    self.sync();
+                }
+                self.signal(agent, state);
+            }
             Notice::Grab(p) => self.grab(p),
             Notice::Drop(p) => self.release(p),
             Notice::Power => {
@@ -1683,6 +1811,7 @@ impl App {
                     at,
                     &self.options,
                     self.visible,
+                    self.visibility(),
                     pet,
                     self.ui_palette(),
                     from_pet,

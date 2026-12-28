@@ -48,7 +48,13 @@ impl Ui {
         self.footer(ink);
         if self.editing.is_none() {
             if let Some(r) = self.focus.and_then(|id| self.area(id)) {
-                ink.outline(c.focus, 1.8, r.inset(-2), 8);
+                // Compact switches share a narrow gap with the rows above and below.
+                let inset = match self.focus {
+                    Some(StateOnly) => 1,
+                    Some(SteadyColors | ClearOnHover) => 0,
+                    _ => -2,
+                };
+                ink.outline(c.focus, 1.8, r.inset(inset), 8);
             }
         }
         ink.outline(c.border, 1., Rect(-SIDEBAR, 0, W - 1, H - 1), 0);
@@ -182,26 +188,17 @@ impl Ui {
         );
         ink.fill(c.line, Rect(36, 237, 312, 1), 0);
         ink.text(&mode, 12, 0, c.muted, Rect(36, 240, 251, 24), LEFT);
-        let bubble = crate::sprite_color::derive_palette(
-            self.sprite_color.or(self.view.theme_sample),
-            c.dark,
-            self.view.contrast.is_some(),
-            crate::sprite_color::contrast_palette(c.card, c.text, c.green),
-        );
-        ink.dot(
+        let bubble = super::ink::bubble_palette(
             self.view
-                .contrast
-                .map_or(bubble.background, |h| h.background),
-            331.,
-            252.,
-            6.,
+                .bubble_activity
+                .as_ref()
+                .map_or("idle", |a| a.event.state.id),
+            self.bubble_sample(),
+            self.view.bubble_dark,
+            self.view.contrast,
         );
-        ink.dot(
-            self.view.contrast.map_or(bubble.text, |h| h.text),
-            344.,
-            252.,
-            5.,
-        );
+        ink.dot(bubble.background, 331., 252., 6.);
+        ink.dot(bubble.text, 344., 252., 5.);
         let contrast = self.view.contrast;
         ink.outline(c.border, 1., SCENE, 5);
         if let Some(frame) = &self.preview_bubble {
@@ -214,7 +211,8 @@ impl Ui {
             .as_ref()
             .filter(|_| self.view.labels && !self.view.speech_bubbles)
         {
-            let width = (44 + (active.label.encode_utf16().count() as f64 * 6.7) as i32).min(298);
+            let text = active.display_label(self.view.state_only_captions);
+            let width = (44 + (text.encode_utf16().count() as f64 * 6.7) as i32).min(298);
             let label = Rect(192 - width / 2, 105, width, 27);
             ink.fill(contrast.map_or(c.paper, |c| c.background), label, 14);
             if let Some(c) = contrast {
@@ -227,7 +225,7 @@ impl Ui {
                 3.5,
             );
             ink.text(
-                &active.label,
+                text,
                 12,
                 1,
                 contrast.map_or(c.text, |c| c.text),
@@ -352,13 +350,15 @@ impl Ui {
     }
 
     fn toggle(&self, ink: &Ink, id: super::controls::Control, on: bool) {
-        let Some(Rect(x, y, ..)) = self.area(id) else {
+        let Some(Rect(x, y, _, h)) = self.area(id) else {
             return;
         };
         let c = self.colors;
-        let (x, y) = (x + 5, y + 6);
-        let bounds = Rect(x, y, 42, 24);
-        let cx = (x + if on { 30 } else { 12 }) as f32;
+        let radius = if h <= 30 { 10 } else { 12 };
+        let cy = y + h / 2;
+        let bounds = Rect(x + 5, cy - radius, 42, 2 * radius);
+        let cx = (bounds.0 + if on { 42 - radius } else { radius }) as f32;
+        let knob_radius = (radius - 3) as f32;
         if let Some(contrast) = self.view.contrast {
             ink.fill(
                 if on {
@@ -367,9 +367,9 @@ impl Ui {
                     contrast.background
                 },
                 bounds,
-                12,
+                radius,
             );
-            ink.outline(contrast.text, 1., bounds, 12);
+            ink.outline(contrast.text, 1., bounds, radius);
             ink.dot(
                 if on {
                     contrast.background
@@ -377,8 +377,8 @@ impl Ui {
                     contrast.text
                 },
                 cx,
-                (y + 12) as f32,
-                9.,
+                cy as f32,
+                knob_radius,
             );
             return;
         }
@@ -388,8 +388,8 @@ impl Ui {
             (false, true) => c.pale,
             (false, false) => c.track,
         };
-        ink.fill(bg, bounds, 12);
-        ink.dot(0x28000000, cx, (y + 13) as f32, 9.5);
+        ink.fill(bg, bounds, radius);
+        ink.dot(0x28000000, cx, (cy + 1) as f32, knob_radius + 0.5);
         let knob = if on {
             c.on_green
         } else if sidestep_core::colors::contrast(0xffffffff, bg) < 3.
@@ -399,7 +399,7 @@ impl Ui {
         } else {
             0xffffffff
         };
-        ink.dot(knob, cx, (y + 12) as f32, 9.);
+        ink.dot(knob, cx, cy as f32, knob_radius);
     }
 
     fn badge(&self, ink: &Ink, number: Number) {
@@ -490,13 +490,14 @@ impl Ui {
         for (i, title) in ["Left", "Center", "Right"].into_iter().enumerate() {
             self.segment(ink, Dock(i as i32), title, i as i32 == self.view.dock);
         }
+        self.button(ink, MoveHome, tr("Move home"));
         ink.text(
             tr("Hold Shift or Alt while dragging to set a custom home."),
             12,
             0,
             c.muted,
-            Rect(406, 260, 330, 26),
-            LEFT,
+            Rect(406, 308, 330, 42),
+            WRAP,
         );
     }
 
@@ -845,20 +846,29 @@ impl Ui {
             15,
             1,
             c.text,
-            Rect(406, 307, 215, 25),
+            Rect(406, 307, 146, 25),
             LEFT,
         );
-        self.badge(ink, Number::Opacity);
-        let n = Number::Opacity;
-        self.slider(ink, n);
         ink.text(
             tr("35% to 100%"),
             12,
             0,
             c.muted,
-            Rect(406, 358, 330, 21),
+            Rect(554, 307, 94, 25),
+            RIGHT,
+        );
+        self.badge(ink, Number::Opacity);
+        let n = Number::Opacity;
+        self.slider(ink, n);
+        ink.text(
+            tr("Clear on hover"),
+            13,
+            1,
+            c.text,
+            Rect(406, 360, 276, 30),
             LEFT,
         );
+        self.toggle(ink, ClearOnHover, self.view.clear_on_hover);
         ink.text(
             tr("Dodge pause"),
             15,
@@ -1021,16 +1031,15 @@ impl Ui {
                 LEFT,
             );
             self.button(ink, BubbleDuration, tr(self.view.bubble_duration.name()));
-            let hint = match self.view.bubble_duration {
-                sidestep_core::config::BubbleDuration::Temporary => "Fade after a short time.",
-                sidestep_core::config::BubbleDuration::WhileActive => {
-                    "Stay visible until work ends or times out."
-                }
-                sidestep_core::config::BubbleDuration::AlwaysVisible => {
-                    "Show a quiet bubble between tasks."
-                }
-            };
-            ink.text(tr(hint), 12, 0, c.muted, Rect(24, 320, 336, 24), LEFT);
+            ink.text(
+                tr("Steady colors"),
+                13,
+                1,
+                c.text,
+                Rect(24, 323, 280, 29),
+                LEFT,
+            );
+            self.toggle(ink, SteadyColors, self.view.steady_bubble_colors);
         }
         if let Some(Rect(_, y, ..)) = self.area(WorkTimeout) {
             ink.text(
@@ -1074,12 +1083,12 @@ impl Ui {
             }
         }
         ink.text(tr("Activity"), 19, 2, c.text, Rect(406, 90, 95, 29), LEFT);
-        let (style, hint) = if !self.view.labels {
-            (ActivityOff, "Your pet still reacts without showing text.")
+        let style = if !self.view.labels {
+            ActivityOff
         } else if self.view.speech_bubbles {
-            (Bubbles, "Show updates in speech bubbles above your pet.")
+            Bubbles
         } else {
-            (Labels, "Show brief status updates above your pet.")
+            Labels
         };
         ink.fill(c.soft, Rect(505, 87, 231, 36), 10);
         for (id, title) in [
@@ -1089,7 +1098,19 @@ impl Ui {
         ] {
             self.segment(ink, id, title, id == style);
         }
-        ink.text(tr(hint), 13, 0, c.muted, Rect(406, 121, 334, 23), LEFT);
+        ink.text(
+            tr("State only"),
+            13,
+            1,
+            if self.view.labels { c.text } else { c.muted },
+            Rect(406, 123, 276, 26),
+            LEFT,
+        );
+        if self.view.labels {
+            self.toggle(ink, StateOnly, self.view.state_only_captions);
+        } else {
+            ink.text(tr("Off"), 13, 1, c.muted, Rect(688, 123, 52, 26), CENTER);
+        }
         let rows = [
             ("Codex", "terminal", c.text),
             (
@@ -1233,7 +1254,7 @@ impl Ui {
                 Rect(24, 502, 522, 46),
                 WRAP,
             );
-        } else if let Some(focus) = self.focus {
+        } else if let Some(focus) = self.footer_control() {
             ink.text(
                 &self.focus_label(focus),
                 13,

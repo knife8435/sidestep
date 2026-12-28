@@ -16,6 +16,16 @@ impl Visibility {
     pub fn draws(self) -> bool {
         self == Self::Idle
     }
+
+    /// Only temporary suppression replaces the normal pet row.
+    pub fn reason_key(self) -> Option<&'static str> {
+        match self {
+            Self::Screenshot => Some("Hidden during screenshot"),
+            Self::Fullscreen => Some("Hidden in fullscreen"),
+            Self::AppRule => Some("Hidden by app rule"),
+            Self::ManualHide | Self::Idle => None,
+        }
+    }
 }
 
 /// Order simultaneous reasons without allowing a temporary reason to
@@ -221,6 +231,15 @@ mod tests {
                 _ => Visibility::ManualHide,
             };
             assert_eq!(status, expected);
+            assert_eq!(
+                status.reason_key(),
+                match mask {
+                    1 => Some("Hidden by app rule"),
+                    2..=3 => Some("Hidden in fullscreen"),
+                    4..=7 => Some("Hidden during screenshot"),
+                    _ => None,
+                }
+            );
             for layer in &mut layers {
                 if status.draws() {
                     host.draw_overlay(layer, image, rect, false, 255).unwrap();

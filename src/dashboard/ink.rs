@@ -709,11 +709,11 @@ pub fn bubble(
     dark: bool,
     pointer: impl FnOnce(i32, i32) -> (i32, bool),
 ) -> Option<Frame> {
-    bubble_with_sprite_color(active, None, scale, dark, None, pointer)
+    bubble_with_sprite_color(active.caption(false), None, scale, dark, None, pointer)
 }
 
 pub fn bubble_with_sprite_color(
-    active: &crate::activity::Activity,
+    active: crate::activity::Caption<'_>,
     sprite_color: Option<u32>,
     scale: f32,
     dark: bool,
@@ -723,8 +723,40 @@ pub fn bubble_with_sprite_color(
     render_bubble(active, sprite_color, scale, dark, contrast, pointer, false)
 }
 
+pub(super) fn bubble_palette(
+    state: &str,
+    sprite_color: Option<u32>,
+    dark: bool,
+    contrast: Option<crate::accessibility::ContrastColors>,
+) -> crate::sprite_color::BubblePalette {
+    use super::theme::{accent, Palette};
+    let colors = Palette::new(dark);
+    let state_accent = if dark {
+        accent(state)
+    } else {
+        match state {
+            "needs_approval" | "interrupted" => 0xffb56a10,
+            "error" => colors.red,
+            "done" => colors.green,
+            "editing" | "running" => 0xff7555bb,
+            _ => 0xff237993,
+        }
+    };
+    let fallback = contrast.map_or_else(
+        || crate::sprite_color::BubblePalette {
+            background: colors.card,
+            border: crate::sprite_color::ensure_contrast(colors.border, colors.card, 3.),
+            accent: crate::sprite_color::ensure_contrast(state_accent, colors.card, 3.),
+            text: colors.text,
+            muted: colors.muted,
+        },
+        |c| crate::sprite_color::contrast_palette(c.background, c.text, c.selection),
+    );
+    crate::sprite_color::derive_palette(sprite_color, dark, contrast.is_some(), fallback)
+}
+
 pub(super) fn render_bubble(
-    active: &crate::activity::Activity,
+    active: crate::activity::Caption<'_>,
     sprite_color: Option<u32>,
     scale: f32,
     dark: bool,
@@ -732,35 +764,28 @@ pub(super) fn render_bubble(
     pointer: impl FnOnce(i32, i32) -> (i32, bool),
     preview: bool,
 ) -> Option<Frame> {
-    use super::theme::{accent, Palette};
     if !scale.is_finite() || !(0.5..=8.).contains(&scale) {
         return None;
     }
     crate::sprites::startup().ok()?;
-    let event = &active.event;
-    let idle = event.state.id == "idle";
-    let heading = if idle {
-        String::new()
-    } else if event.detail.is_empty() {
-        crate::activity::agent(&event.source)
-    } else {
-        active.label.clone()
-    };
+    let idle = active.state == "idle";
+    let heading = active.heading.as_deref().unwrap_or_default();
+    let single_row = heading.is_empty();
     let title: Vec<_> = heading.encode_utf16().collect();
-    let body: Vec<_> = active.bubble_message().encode_utf16().collect();
+    let body: Vec<_> = active.body.encode_utf16().collect();
     let px = |logical: f32| (logical * scale).round();
     let small = Font::new(px(12.), 1);
     let font = Font::new(px(if idle { 13. } else { 14. }), 0);
     let single = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsNoWrap);
     let wrap = Format::new(gp::StringAlignmentNear, gp::StringFormatFlagsLineLimit);
-    let body_format = if event.detail.is_empty() {
+    let body_format = if active.detail.is_empty() {
         &single
     } else {
         &wrap
     };
     let pad = (14. * scale).floor();
-    let title_h = if idle { 0. } else { px(16.) };
-    let gap = if idle { 0. } else { px(2.) };
+    let title_h = if single_row { 0. } else { px(16.) };
+    let gap = if single_row { 0. } else { px(2.) };
     let top_pad = px(if preview {
         6.
     } else if idle {
@@ -796,7 +821,8 @@ pub(super) fn render_bubble(
             rect
         };
         let title_w = measure(&title, &small, &single, 0.).Width + px(13.);
-        let body_w = measure(&body, &font, &single, 0.).Width + if idle { px(13.) } else { 0. };
+        let body_w =
+            measure(&body, &font, &single, 0.).Width + if single_row { px(13.) } else { 0. };
         let content = (title_w.max(body_w) + px(3.))
             .ceil()
             .clamp(px(if idle { 58. } else { 90. }), (244. * scale).floor());
@@ -810,30 +836,7 @@ pub(super) fn render_bubble(
     let height = (top_pad + title_h + gap + text_h + bottom_pad + tail + 2. * px(1.)) as i32;
     let (tip, below) = pointer(width, height);
     let tip = (tip as f32).clamp(22. * scale, width as f32 - 22. * scale);
-    let colors = Palette::new(dark);
-    let state_accent = if dark {
-        accent(event.state.id)
-    } else {
-        match event.state.id {
-            "needs_approval" | "interrupted" => 0xffb56a10,
-            "error" => colors.red,
-            "done" => colors.green,
-            "editing" | "running" => 0xff7555bb,
-            _ => 0xff237993,
-        }
-    };
-    let fallback = contrast.map_or(
-        crate::sprite_color::BubblePalette {
-            background: colors.card,
-            border: crate::sprite_color::ensure_contrast(colors.border, colors.card, 3.),
-            accent: crate::sprite_color::ensure_contrast(state_accent, colors.card, 3.),
-            text: colors.text,
-            muted: colors.muted,
-        },
-        |c| crate::sprite_color::contrast_palette(c.background, c.text, c.selection),
-    );
-    let colors =
-        crate::sprite_color::derive_palette(sprite_color, dark, contrast.is_some(), fallback);
+    let colors = bubble_palette(active.state, sprite_color, dark, contrast);
     let (_, pixels) = surface(width, height, |g| unsafe {
         gp::GdipSetSmoothingMode(g, gp::SmoothingModeAntiAlias);
         gp::GdipSetTextRenderingHint(g, gp::TextRenderingHintAntiAliasGridFit);
@@ -871,7 +874,7 @@ pub(super) fn render_bubble(
             g,
             Brush::new(if idle { colors.muted } else { colors.accent }).0,
             pad,
-            (line_top + (if idle { text_h } else { title_h }) * 0.5 - dot * 0.5).round(),
+            (line_top + (if single_row { text_h } else { title_h }) * 0.5 - dot * 0.5).round(),
             dot,
             dot,
         );
@@ -882,14 +885,14 @@ pub(super) fn render_bubble(
             Width: content - indent,
             Height: title_h,
         };
-        let body_indent = if idle { indent } else { 0. };
+        let body_indent = if single_row { indent } else { 0. };
         let text = gp::RectF {
             X: pad + body_indent,
             Y: line_top + title_h + gap,
             Width: content - body_indent,
             Height: text_h,
         };
-        if !idle {
+        if !single_row {
             gp::GdipDrawString(
                 g,
                 title.as_ptr(),

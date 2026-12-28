@@ -64,6 +64,35 @@ fn isolated_receiver_cannot_take_signals_from_the_running_app() {
 }
 
 #[test]
+fn only_native_dispatch_marks_a_client_even_if_reactions_are_disabled() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.options.reactions = false;
+    app.dispatch(Notice::Signal("claude", "working")).unwrap();
+    assert!(app.board.latest(0).is_none());
+    assert_eq!(app.receipts.flags(), [false, true, false]);
+    app.options.reactions = true;
+    app.signal("preview", "working");
+    app.receive(
+        Event::parse(br#"{"source":"codex","state":"working"}"#).unwrap(),
+        0,
+    );
+    app.dispatch(Notice::Signal("codex", "bogus")).unwrap();
+    assert_eq!(app.receipts.flags(), [false, true, false]);
+    app.dispatch(Notice::Signal("codex", "thinking")).unwrap();
+    app.dispatch(Notice::Signal("antigravity", "idle")).unwrap();
+    assert_eq!(app.receipts.flags(), [true; 3]);
+    app.connection_changed(1, true);
+    app.connection_changed(0, false);
+    assert_eq!(app.receipts.flags(), [false, false, true]);
+    app.quit();
+    drop(app);
+    let mut restarted = fixture.app();
+    assert_eq!(restarted.receipts.flags(), [false; 3]);
+    restarted.quit();
+}
+
+#[test]
 fn harness_settings_use_only_the_fixture_profile() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
@@ -118,6 +147,58 @@ fn fullscreen_suspends_both_layers_and_preserves_manual_hide() {
     assert!(!b.options.auto_hide);
     b.tick_with(|| panic!("Disabled after restart")).unwrap();
     b.quit();
+}
+
+#[test]
+fn settings_show_only_rule_names_and_remove_the_matching_saved_path() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    let keep = r"C:\private\Tools\Other.exe";
+    app.options.app_hide_rules = vec![keep.into(), "D:/private/Editor.EXE".into()];
+    let view = app.view();
+    assert_eq!(view.app_hide_rules, ["Other.exe", "Editor.EXE"]);
+    app.action(Action::RemoveAppRule(view.app_hide_rules[1].clone()));
+    assert_eq!(app.options.app_hide_rules, [keep]);
+    app.quit();
+    assert_eq!(Preferences::load(&fixture.0).app_hide_rules, [keep]);
+}
+
+#[test]
+fn state_only_settings_keep_no_custom_caption_or_session_in_either_copy() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.options.state_only_captions = true;
+    app.receive(
+        Event::parse(
+            br#"{"source":"sentinel","session":"sentinel","detail":"sentinel","state":"editing"}"#,
+        )
+        .unwrap(),
+        0,
+    );
+    app.activity(0);
+    let view = app.view();
+    for item in [view.activity.unwrap(), view.bubble_activity.unwrap()] {
+        assert!(!format!("{item:?}").contains("sentinel"));
+        assert_eq!(item.caption(true).body, "Editing files…");
+    }
+    app.action(Action::ToggleStateOnly);
+    let restored = app.view().bubble_activity.unwrap();
+    assert_eq!(restored.caption(false).body, "sentinel");
+    assert!(restored.event.session.is_empty());
+    assert_eq!(restored.label_until, 5500);
+    app.quit();
+}
+
+#[test]
+fn desktop_bubble_matches_preview_when_the_current_frame_is_transparent() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.contrast = None;
+    let transparent = Frame::new(1, 1, vec![0; 4]);
+    let idle = app.view().theme_sample;
+    assert!(idle.is_some());
+    assert_eq!(app.bubble_color(&transparent), idle);
+    app.quit();
 }
 
 #[test]
@@ -217,6 +298,160 @@ fn hidden_timer_caps_a_saturated_activity_deadline() {
     app.tick().unwrap();
     assert_eq!(app.current.as_ref().unwrap().until, u64::MAX);
     assert_eq!(app.interval, 300_000);
+    app.quit();
+}
+
+#[test]
+fn steady_bubbles_reuse_one_render_and_invalidate_when_returning_to_frame_colors() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    app.action(Action::ToggleStateOnly);
+    app.action(Action::ToggleSteadyColors);
+    app.receive(Event::signal("codex", "working").unwrap(), 0);
+    app.activity(1);
+    let at = app.position.point();
+    let red = Frame::new(1, 1, vec![0, 0, 255, 255]);
+    let blue = Frame::new(1, 1, vec![255, 0, 0, 255]);
+    let mut previous = None;
+    let mut renders = 0;
+    for (now, frame) in [&red, &blue, &red, &blue].into_iter().enumerate() {
+        let color = app.bubble_color(frame);
+        assert_eq!(color, app.book.idle().sprite_color());
+        app.draw_caption(at, now as u64, color);
+        let pixels = &app.caption.as_ref().unwrap().pixels;
+        if previous
+            .as_ref()
+            .is_none_or(|prior| !std::sync::Arc::ptr_eq(prior, pixels))
+        {
+            renders += 1;
+        }
+        previous = Some(pixels.clone());
+    }
+    assert_eq!(renders, 1);
+    app.action(Action::ToggleLabels);
+    app.action(Action::ToggleSteadyColors);
+    assert!(app.options.steady_bubble_colors);
+    app.action(Action::ToggleLabels);
+    app.action(Action::ToggleSteadyColors);
+    assert!(app.caption.is_none());
+    app.draw_caption(at, 5, app.bubble_color(&red));
+    let red_pixels = app.caption.as_ref().unwrap().pixels.clone();
+    app.draw_caption(at, 6, app.bubble_color(&blue));
+    assert_ne!(red_pixels, app.caption.as_ref().unwrap().pixels);
+    app.contrast = Some(ContrastColors::fallback(false));
+    assert!(app.bubble_color(&red).is_none());
+    app.quit();
+}
+
+#[test]
+fn clear_on_hover_hides_only_desktop_layers_and_restores_without_stale_captions() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.action(Action::ToggleClearOnHover);
+    app.options.primary.dodge = false;
+    let home = app.position.point();
+    app.receive(Event::signal("codex", "working").unwrap(), 0);
+    app.activity(1);
+    app.draw_pet(1, 0.01, None, false).unwrap();
+    assert!(visible(&app.pet) && visible(app.label.as_ref().unwrap()));
+    app.update_tray_status(1, false);
+    let order = app.tray_order;
+    app.draw_pet(2, 0.01, Some(home), false).unwrap();
+    assert!(!visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
+    assert!(app.visible && app.visibility().draws());
+    assert_eq!(app.tray_order, order);
+    app.draw_pet(3, 0.01, Some(home), true).unwrap();
+    assert!(visible(&app.pet));
+    app.grab(home);
+    app.draw_pet(4, 0.01, Some(home), false).unwrap();
+    assert!(visible(&app.pet));
+    app.release(None);
+    app.reduced_motion = true;
+    app.options.primary.dodge = true;
+    app.draw_pet(5, 0.01, Some(home), false).unwrap();
+    assert!(!visible(&app.pet));
+    app.activity(5500);
+    app.draw_pet(5500, 0.01, None, false).unwrap();
+    assert!(visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
+    app.draw_pet(5501, 0.01, Some(home), false).unwrap();
+    assert!(!visible(&app.pet));
+    app.next_fullscreen = 0;
+    app.tick_with(|| true).unwrap();
+    assert_eq!(app.visibility(), Visibility::Fullscreen);
+    app.toggle();
+    app.tick_with(|| false).unwrap();
+    assert_eq!(app.visibility(), Visibility::ManualHide);
+    assert!(!visible(&app.pet));
+    app.quit();
+}
+
+#[test]
+fn moving_home_ignores_dodge_and_round_trips_on_the_selected_monitor_while_hidden() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.toggle();
+    app.reduced_motion = true;
+    let mut area = Monitor {
+        name: "fixture".into(),
+        left: -1600,
+        top: -1000,
+        right: -1599,
+        bottom: -999,
+        scale: 1.25,
+    };
+    app.position = Placement::new(area.clone(), &app.options.primary);
+    let dock = app.options.primary.dock;
+    app.action(Action::MoveHome(8, 0));
+    assert_eq!(app.options.primary.dock, dock);
+    area.right = -300;
+    area.bottom = -100;
+    app.position = Placement::new(area.clone(), &app.options.primary);
+    let home = app.position.point();
+    app.position.motion.x -= 100.;
+    app.action(Action::MoveHome(-8, 0));
+    app.action(Action::MoveHome(0, -1));
+    assert!(!app.visible);
+    assert!(app.pause_until >= 700);
+    assert_eq!(app.options.primary.dock, 3);
+    assert_eq!(app.options.primary.screen, "fixture");
+    app.quit();
+    let profile = Preferences::load(&fixture.0).primary;
+    let restored = Placement::new(area, &profile).point();
+    assert_eq!((restored.x, restored.y), (home.x - 10, home.y - 1));
+}
+
+#[test]
+fn state_only_switch_invalidates_live_pixels_without_restarting_the_clock() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.clock = Instant::now() + Duration::from_secs(30);
+    app.action(Action::SetActivityStyle {
+        labels: true,
+        bubbles: true,
+    });
+    app.receive(
+        Event::parse(br#"{"source":"sentinel","state":"working","detail":"sentinel"}"#).unwrap(),
+        0,
+    );
+    app.activity(1);
+    let at = app.position.point();
+    app.draw_caption(at, 1, None);
+    let old = app.caption.as_ref().unwrap().height;
+    let order = app.current.as_ref().unwrap().order;
+    app.action(Action::ToggleStateOnly);
+    assert!(app.caption.is_none());
+    assert_eq!(app.tray_order, Some(order));
+    app.draw_caption(at, 5499, None);
+    assert!(app.caption.as_ref().unwrap().height < old);
+    assert!(app.bubble_at(5500).is_none());
+    assert_eq!(app.current.as_ref().unwrap().order, order);
+    app.action(Action::ToggleLabels);
+    app.action(Action::ToggleStateOnly);
+    assert!(app.options.state_only_captions);
     app.quit();
 }
 
@@ -365,6 +600,65 @@ fn capture_restores_both_layers_and_respects_fullscreen_and_manual_hide() {
 }
 
 #[test]
+fn mute_and_manual_hide_clear_the_tray_before_the_next_timer() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.clock = Instant::now() + Duration::from_secs(30);
+    app.signal("codex", "running");
+    app.tick_with(|| false).unwrap();
+    assert!(app.tray_order.is_some());
+    for mute in [
+        Action::ToggleLabels,
+        Action::SetActivityStyle {
+            labels: false,
+            bubbles: false,
+        },
+        Action::Toggle,
+    ] {
+        app.action(mute);
+        assert!(app.tray_order.is_none());
+        assert!(app.view().bubble_activity.is_none());
+        if app.visible {
+            app.action(Action::ToggleLabels);
+            app.tick_with(|| false).unwrap();
+            assert!(app.tray_order.is_some());
+        }
+    }
+    app.quit();
+}
+
+#[test]
+fn rapid_show_waits_for_visibility_before_restoring_captions() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    app.clock = Instant::now() + Duration::from_secs(30);
+    app.options.app_hide_rules = vec!["Editor".into()];
+    app.signal("codex", "running");
+    app.tick_with(|| false).unwrap();
+    for n in 0..64 {
+        app.toggle();
+        app.tick_with(|| panic!("manual hide")).unwrap();
+        assert_eq!(app.visibility(), Visibility::ManualHide);
+        app.toggle();
+        assert!(app.view().bubble_activity.is_none());
+        let full = n & 1 != 0;
+        let rule = n & 2 != 0;
+        app.tick_with_snapshot(|_, _| Foreground {
+            fullscreen: full,
+            executable: rule.then(|| "EDITOR.exe".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            app.visibility(),
+            resolve_visibility(true, false, full, rule)
+        );
+        assert_eq!(app.view().bubble_activity.is_some(), !full && !rule);
+        assert_eq!(app.tray_order.is_some(), !full && !rule);
+    }
+    app.quit();
+}
+
+#[test]
 fn screenshot_grace_survives_a_quick_manual_hide_and_show() {
     let fixture = Fixture::new();
     let mut app = fixture.app();
@@ -378,6 +672,7 @@ fn screenshot_grace_survives_a_quick_manual_hide_and_show() {
     app.tick().unwrap();
     assert_eq!(app.visibility(), Visibility::ManualHide);
     app.toggle();
+    assert!(app.view().bubble_activity.is_none());
     app.tick().unwrap();
     assert_eq!(app.visibility(), Visibility::Screenshot);
     assert!(!visible(&app.pet) && !visible(app.label.as_ref().unwrap()));
@@ -1070,6 +1365,37 @@ fn drag_dodge_and_tray_commands() {
     assert_eq!(a.options.primary.dock, 2);
     assert!(a.visible && visible(&a.pet));
     a.command(Command::Quit, home);
+}
+
+#[test]
+fn http_queue_delay_cannot_evict_work_between_timer_ticks() {
+    let fixture = Fixture::new();
+    let mut app = fixture.app();
+    assert!(app.bind(0));
+    let port = app.feed.as_ref().unwrap().port;
+    let now = app.time();
+    for i in 0..48 {
+        let mut ev = Event::signal("codex", "working").unwrap();
+        ev.session = i.to_string();
+        app.receive(ev, now);
+    }
+    app.activity(now);
+    let first = app.current.as_ref().unwrap().order;
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let body = r#"{"source":"claude","state":"waiting","ttl_seconds":0.001}"#;
+    write!(client,"POST /state HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.ends_with(r#"{"ok":true}"#));
+    // No timer ticks between enqueue and delivery, as during a busy UI loop.
+    thread::sleep(Duration::from_millis(10));
+    dispatch_worker(&mut app, native::FEED);
+    app.activity(app.time());
+    assert_eq!(app.current.as_ref().unwrap().order, first);
+    app.quit();
 }
 
 #[test]

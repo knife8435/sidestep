@@ -35,6 +35,32 @@ pub const SIGNALS: [&str; 14] = [
     "flee",
 ];
 
+/// Run-local delivery evidence only. Never persisted or inferred from a hook file.
+#[derive(Clone, Copy, Default)]
+pub struct NativeReceipts([bool; 3]);
+
+impl NativeReceipts {
+    pub fn record(&mut self, agent: &str, signal: &str) -> bool {
+        if !SIGNALS.contains(&signal) {
+            return false;
+        }
+        let Some(index) = AGENTS[..self.0.len()].iter().position(|&id| id == agent) else {
+            return false;
+        };
+        !std::mem::replace(&mut self.0[index], true)
+    }
+
+    pub fn reset(&mut self, index: usize) {
+        if let Some(received) = self.0.get_mut(index) {
+            *received = false;
+        }
+    }
+
+    pub fn flags(self) -> [bool; 3] {
+        self.0
+    }
+}
+
 pub fn agent(key: &str) -> String {
     match key {
         "codex" => "Codex",
@@ -143,15 +169,18 @@ impl Event {
         !self.http && self.source == "codex" && self.state.id == "needs_approval"
     }
 
-    fn label(&self) -> String {
-        let action = if self.native_codex_permission() {
+    fn action(&self) -> &'static str {
+        tr(if self.native_codex_permission() {
             "Checking permissions"
         } else {
             self.state.action
-        };
+        })
+    }
+
+    fn label(&self) -> String {
         crate::i18n::format(
             "{agent}  ·  {action}",
-            &[("agent", &agent(&self.source)), ("action", tr(action))],
+            &[("agent", &agent(&self.source)), ("action", self.action())],
         )
     }
 
@@ -185,15 +214,23 @@ impl Event {
             .trim()
             .to_ascii_lowercase()
             .replace(' ', "-");
-        source = match source.as_str() {
-            "claude-code" | "claude_code" => "claude".into(),
-            "codex-cli" | "codex_cli" | "codex-desktop" | "codex_desktop" => "codex".into(),
-            "gemini-cli" | "gemini_cli" => "gemini".into(),
-            _ => source,
-        };
         let session = field("session", "")?.trim().to_ascii_lowercase();
         if source == "preview" || !key(&source) || (!session.is_empty() && !key(&session)) {
             return None;
+        }
+        // Apply the same privacy filter and receipt ordering to compact
+        // client names and variations in the separator before the suffix.
+        let suffix = |name| {
+            source
+                .strip_prefix(name)
+                .map(|s| s.trim_start_matches(['-', '_', '.']))
+        };
+        if matches!(suffix("codex"), Some("" | "cli" | "desktop")) {
+            source.truncate("codex".len());
+        } else if matches!(suffix("claude"), Some("" | "code")) {
+            source.truncate("claude".len());
+        } else if matches!(source.as_str(), "gemini-cli" | "gemini_cli") {
+            source.truncate("gemini".len());
         }
         let state = state(&field("state", "")?)?;
         let ttl = if let Some(s) = body.get("ttl_seconds") {
@@ -245,8 +282,18 @@ pub struct Activity {
     pub until: u64,
     pub label_until: u64,
     pub order: u64,
+    received: u64,
     priority: i32,
 }
+/// Display-only view of an already selected, unexpired caption.
+pub struct Caption<'a> {
+    pub state: &'static str,
+    pub label: &'a str,
+    pub detail: &'a str,
+    pub heading: Option<String>,
+    pub body: &'a str,
+}
+
 impl Activity {
     /// Select the same status for desktop captions and tray tooltips. The
     /// latter only render the fixed label and never include HTTP detail.
@@ -288,7 +335,13 @@ impl Activity {
     pub fn bubble_message(&self) -> &str {
         if !self.event.detail.is_empty() {
             &self.event.detail
-        } else if self.event.native_codex_permission() {
+        } else {
+            self.default_body()
+        }
+    }
+
+    fn default_body(&self) -> &'static str {
+        if self.event.native_codex_permission() {
             tr("Checking permissions…")
         } else {
             tr(match self.event.state.id {
@@ -305,6 +358,65 @@ impl Activity {
         }
     }
 
+    pub fn display_label(&self, state_only: bool) -> &str {
+        if state_only {
+            self.event.action()
+        } else {
+            &self.label
+        }
+    }
+
+    /// Only the board needs a session key. The native permission distinction
+    /// is the one source-dependent action even in state-only mode.
+    pub fn for_preview(&self, state_only: bool) -> Self {
+        Self {
+            event: Event {
+                source: if state_only && !self.event.native_codex_permission() {
+                    String::new()
+                } else {
+                    self.event.source.clone()
+                },
+                session: String::new(),
+                detail: if state_only {
+                    String::new()
+                } else {
+                    self.event.detail.clone()
+                },
+                ..self.event
+            },
+            label: self.display_label(state_only).into(),
+            ..*self
+        }
+    }
+
+    pub fn caption(&self, state_only: bool) -> Caption<'_> {
+        let state = self.event.state.id;
+        let label = self.display_label(state_only);
+        if state_only {
+            return Caption {
+                state,
+                label,
+                detail: "",
+                heading: None,
+                body: self.default_body(),
+            };
+        }
+        let detail = self.event.detail.as_str();
+        Caption {
+            state,
+            label,
+            detail,
+            heading: (state != "idle").then(|| {
+                if detail.is_empty() {
+                    agent(&self.event.source)
+                } else {
+                    label.to_owned()
+                }
+            }),
+            body: self.bubble_message(),
+        }
+    }
+
     /// Presentation-only idle state. It never enters event arbitration.
     pub fn idle() -> Self {
         let event = Event::signal("", "idle").expect("idle is a core state");
@@ -314,6 +426,7 @@ impl Activity {
             until: 0,
             label_until: 0,
             order: 0,
+            received: 0,
             priority: 0,
         }
     }
@@ -322,6 +435,7 @@ impl Activity {
 #[derive(Default)]
 pub struct Board {
     slots: Vec<Activity>,
+    clock: u64,
     // Remember receipt order even after idle or expiry. The bounded history
     // covers one full HTTP queue without retaining any messages.
     recent: VecDeque<(String, String, u64)>,
@@ -352,6 +466,15 @@ impl Board {
     }
 
     pub fn push(&mut self, ev: Event, now: u64) {
+        self.advance(now);
+        let existing = self
+            .slots
+            .iter()
+            .position(|a| a.event.source == ev.source && a.event.session == ev.session);
+        // A live slot can outlast the bounded history of cleared sessions.
+        if existing.is_some_and(|i| now < self.slots[i].received) {
+            return;
+        }
         if let Some(i) = self
             .recent
             .iter()
@@ -366,20 +489,17 @@ impl Board {
         }
         self.recent
             .push_back((ev.source.clone(), ev.session.clone(), now));
-        self.slots.retain(|a| a.until > now);
-        let existing = self
-            .slots
-            .iter()
-            .position(|a| a.event.source == ev.source && a.event.session == ev.session);
-        if ev.state.id == "idle" {
+        let preview = ev.source == "preview";
+        let until = now.saturating_add(if preview { 4400 } else { ev.ttl });
+        // A delayed terminal event still replaces its own session, but
+        // must not evict a different live session after its TTL has elapsed.
+        if ev.state.id == "idle" || until <= self.clock {
             if let Some(i) = existing {
                 self.slots.remove(i);
             }
             return;
         }
-        let preview = ev.source == "preview";
         let priority = if preview { 7 } else { ev.state.priority };
-        let until = now.saturating_add(if preview { 4400 } else { ev.ttl });
         let approval = ev.state.id == "needs_approval";
         let mut retain_top = false;
         if let Some(i) = existing {
@@ -396,6 +516,7 @@ impl Board {
             {
                 old.event = ev;
                 old.until = until;
+                old.received = now;
                 return;
             }
             self.slots.remove(i);
@@ -428,10 +549,19 @@ impl Board {
             until,
             label_until: now.saturating_add(label_ms),
             order: self.order,
+            received: now,
         });
     }
+    /// Sample the host clock before draining queued receipts. Their own
+    /// timestamps still determine ordering and deadlines.
+    pub fn advance(&mut self, now: u64) {
+        if now > self.clock {
+            self.clock = now;
+            self.slots.retain(|a| a.until > now);
+        }
+    }
     pub fn latest(&mut self, now: u64) -> Option<&Activity> {
-        self.slots.retain(|a| a.until > now);
+        self.advance(now);
         let top = self.top;
         let best = self
             .slots
@@ -457,6 +587,94 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_delivery_does_not_evict_live_work_from_a_full_board() {
+        let mut board = Board::default();
+        for i in 0..48 {
+            let mut work = Event::signal("codex", "running").unwrap();
+            work.session = i.to_string();
+            board.push(work, 1000 + i);
+        }
+        let first = board.latest(1200).unwrap().order;
+        let late =
+            Event::parse(br#"{"source":"claude","state":"waiting","ttl_seconds":0.1}"#).unwrap();
+        board.push(late, 1100);
+        assert_eq!(board.latest(1200).unwrap().order, first);
+        assert_eq!(board.slots.len(), 48);
+    }
+
+    #[test]
+    fn active_work_rejects_old_receipts_after_unrelated_queue_churn() {
+        for source in ["codex", "claude"] {
+            let mut board = Board::default();
+            board.push(Event::signal(source, "thinking").unwrap(), 100);
+            board.push(Event::signal(source, "thinking").unwrap(), 500);
+            for i in 0..100 {
+                board.push(Event::signal(&i.to_string(), "idle").unwrap(), 501 + i);
+            }
+            board.push(Event::signal(source, "done").unwrap(), 499);
+            let active = board.latest(600).unwrap();
+            assert_eq!(active.event.state.id, "thinking");
+            assert!(active.bubble_visible(300_499, BubbleDuration::WhileActive));
+            assert!(board.latest(300_500).is_none());
+        }
+    }
+
+    #[test]
+    fn state_only_never_projects_custom_text_or_changes_the_deadline() {
+        let mut board = Board::default();
+        let event = Event::parse(br#"{"source":"sentinel","detail":"SENTINEL","state":"running"}"#)
+            .unwrap();
+        board.push(event, 10);
+        let mut prefs = Preferences::default();
+        prefs.state_only_captions = true;
+        let idle = Activity::idle();
+        let a = board.latest(10).unwrap();
+        let select =
+            |p: &Preferences, now, draw| Activity::caption_at(p, Some(a), &idle, now, draw);
+        let projected = select(&prefs, 5509, true)
+            .unwrap()
+            .caption(prefs.state_only_captions);
+        assert_eq!(
+            (
+                projected.label,
+                projected.detail,
+                projected.heading,
+                projected.body
+            ),
+            ("Running a command", "", None, "Running a command…")
+        );
+        assert_eq!(a.caption(false).body, "SENTINEL");
+        assert!(select(&prefs, 5510, true).is_none());
+        assert!(select(&prefs, 11, false).is_none());
+        prefs.show_activity = false;
+        assert!(select(&prefs, 11, true).is_none());
+        assert_eq!(idle.caption(true).label, "Idle");
+        board.push(Event::signal("codex", "waiting").unwrap(), 12);
+        let permission = board.latest(12).unwrap().caption(true);
+        assert_eq!(permission.label, "Checking permissions");
+        assert_eq!(permission.body, "Checking permissions…");
+        assert!(permission.heading.is_none());
+    }
+
+    #[test]
+    fn native_delivery_is_per_connection_and_per_run() {
+        let mut receipts = NativeReceipts::default();
+        for agent in ["preview", "other", "unknown"] {
+            assert!(!receipts.record(agent, "working"));
+        }
+        assert!(!receipts.record("codex", "unknown"));
+        assert_eq!(receipts.flags(), [false; 3]);
+        for (i, agent) in ["codex", "claude", "antigravity"].iter().enumerate() {
+            assert!(receipts.record(agent, "working"));
+            assert!(!receipts.record(agent, "idle"));
+            assert_eq!(receipts.flags(), std::array::from_fn(|j| j <= i));
+        }
+        receipts.reset(1);
+        assert_eq!(receipts.flags(), [true, false, true]);
+        assert_eq!(NativeReceipts::default().flags(), [false; 3]);
+    }
 
     #[test]
     fn labels_follow_the_short_deadline_even_when_a_long_bubble_mode_is_saved() {

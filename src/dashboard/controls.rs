@@ -260,10 +260,12 @@ pub enum Control {
     Badge(Number),
     Track(Number),
     Dock(i32),
+    MoveHome,
     Fullscreen,
     HideCapture,
     BatterySaver,
     ReducedMotion,
+    ClearOnHover,
     HighContrast,
     SummonPause,
     AppRules,
@@ -278,6 +280,7 @@ pub enum Control {
     ActivityOff,
     Labels,
     Bubbles,
+    StateOnly,
     Connect(usize),
     Endpoint,
     Api,
@@ -290,6 +293,7 @@ pub enum Control {
     CustomColor(usize),
     ResetColors,
     BubbleDuration,
+    SteadyColors,
     WorkTimeout,
     CodexDetails,
     CheckUpdates,
@@ -420,6 +424,15 @@ impl Ui {
             });
     }
 
+    pub fn bubble_sample(&self) -> Option<u32> {
+        crate::sprite_color::bubble_sample(
+            self.view.steady_bubble_colors,
+            self.view.contrast.is_some(),
+            || self.view.theme_sample,
+            || self.sprite_color,
+        )
+    }
+
     // Rasterize text at the actual preview DPI and reuse it until the text,
     // color or monitor changes.
     pub fn sync_bubble(&mut self) {
@@ -430,10 +443,10 @@ impl Ui {
             .filter(|_| self.view.labels && self.view.speech_bubbles)
             .and_then(|active| {
                 super::ink::render_bubble(
-                    active,
-                    self.sprite_color.or(self.view.theme_sample),
+                    active.caption(self.view.state_only_captions),
+                    self.bubble_sample(),
                     self.preview_scale,
-                    self.colors.dark,
+                    self.view.bubble_dark,
                     self.view.contrast,
                     |w, _| (w / 2, false),
                     true,
@@ -516,6 +529,7 @@ impl Ui {
                 hit(HighContrast, Rect(558, 243, 178, 34));
                 hit(Badge(Number::Opacity), Number::Opacity.badge());
                 hit(Track(Number::Opacity), Number::Opacity.track());
+                hit(ClearOnHover, Rect(688, 360, 52, 30));
                 hit(SummonPause, Rect(558, 395, 178, 34));
             }
             Page::Rules => {
@@ -537,6 +551,7 @@ impl Ui {
                 let bubbles = self.view.speech_bubbles && self.view.labels;
                 if bubbles {
                     hit(BubbleDuration, Rect(184, 291, 176, 30));
+                    hit(SteadyColors, Rect(312, 323, 52, 29));
                 }
                 let timeout_y = if bubbles { 355 } else { 291 };
                 hit(WorkTimeout, Rect(184, timeout_y, 176, 30));
@@ -546,6 +561,9 @@ impl Ui {
                 hit(ActivityOff, Rect(508, 89, 59, 32));
                 hit(Labels, Rect(567, 89, 78, 32));
                 hit(Bubbles, Rect(645, 89, 88, 32));
+                if self.view.labels {
+                    hit(StateOnly, Rect(688, 123, 52, 26));
+                }
                 for i in 0..3 {
                     hit(Connect(i), Rect(631, 150 + i as i32 * 52, 105, 34));
                 }
@@ -565,6 +583,7 @@ impl Ui {
                 for i in 0..3 {
                     hit(Dock(i), Rect(406 + 110 * i, 217, 110, 34));
                 }
+                hit(MoveHome, Rect(406, 268, 330, 34));
             }
             Page::System => {
                 hit(Startup, Rect(688, 86, 52, 36));
@@ -606,6 +625,8 @@ impl Ui {
                 Next => Previous,
                 Previous => Next,
                 CodexDetails => Connect(0),
+                StateOnly => ActivityOff,
+                SteadyColors | BubbleDuration => WorkTimeout,
                 _ => Tab(self.page),
             };
             self.focus = Some(if self.area(sibling).is_some() {
@@ -640,13 +661,34 @@ impl Ui {
         } else {
             index.map_or(0, |i| i + 1)
         };
+        self.hover = None;
         self.focus = Some(self.hits[next % count].0);
+    }
+
+    pub fn footer_control(&self) -> Option<Control> {
+        self.hover
+            .filter(|&id| {
+                matches!(
+                    id,
+                    Control::Connect(_)
+                        | Control::BubbleDuration
+                        | Control::SteadyColors
+                        | Control::ClearOnHover
+                        | Control::MoveHome
+                        | Control::StateOnly
+                        | Control::ActivityOff
+                        | Control::Labels
+                        | Control::Bubbles
+                ) && self.area(id).is_some()
+            })
+            .or(self.focus)
     }
 
     pub fn tip(&self, control: Option<Control>) -> String {
         use Control::*;
         let message = match control {
             Some(Minimize) => "Minimize",
+            Some(MoveHome) => "Use arrow keys to move 8 px, Shift + arrow for 1 px. Tab to leave.",
             Some(Close) => "Close settings and keep the pet running",
             Some(Scene) if self.view.dodge => {
                 "Move near the preview to test a dodge. Hold Shift or Alt and drag your desktop pet to set its home."
@@ -676,10 +718,17 @@ impl Ui {
             Some(HideCapture) => "Temporarily hide during supported screenshot capture",
             Some(BatterySaver) => "Check the pointer less often and draw fewer frames on battery",
             Some(ReducedMotion) => "Cycle System, On, and Off reduced-motion behavior",
+            Some(ClearOnHover) => "Hide under the pointer when motion is reduced or Dodge cursor is off.",
             Some(HighContrast) => "Cycle System, On, and Off high-contrast colors",
             Some(SummonPause) => "Keep your pet still after you summon or drop it.",
             Some(AppRules) => "Pause app rules without deleting them.",
             Some(WorkTimeout) => "Clear work status after this much inactivity.",
+            Some(SteadyColors) => "Use the idle frame’s colors throughout each animation.",
+            Some(BubbleDuration) => match self.view.bubble_duration {
+                sidestep_core::config::BubbleDuration::Temporary => "Fade after a short time.",
+                sidestep_core::config::BubbleDuration::WhileActive => "Stay visible until work ends or times out.",
+                sidestep_core::config::BubbleDuration::AlwaysVisible => "Show a quiet bubble between tasks.",
+            },
             Some(AddAppRule) => "Choose an executable name to add to hide rules",
             Some(RemoveAppRule(_)) => "Remove this foreground app rule",
             Some(AppRulesPrevious) => "Show the previous app rules",
@@ -687,6 +736,7 @@ impl Ui {
             Some(ActivityOff) => "Keep agent reactions without showing text above the pet",
             Some(Labels) => "Show a compact activity label above the pet",
             Some(Bubbles) => "Show agent updates in a speech bubble",
+            Some(StateOnly) => "Show only the action, without names or custom messages.",
             Some(Shortcut(i)) if self.view.hotkey_conflicts[i] => "Shortcut unavailable. Record a new shortcut or remove this one.",
             Some(Shortcut(_)) => "Press a shortcut or click modifiers first. Esc cancels. Backspace clears.",
             Some(Clear(_)) => "Remove this shortcut",
@@ -774,10 +824,17 @@ impl Ui {
                 );
             }
             Dock(i) => return choice(["Left", "Center", "Right"][i as usize], v.dock == i),
+            MoveHome => return value_label(tr("Move home"), &self.tip(Some(id))),
             Fullscreen => return toggle("Hide in fullscreen", v.auto_hide),
             HideCapture => return toggle("Hide during screenshots", v.hide_capture),
             BatterySaver => return toggle("Battery saver", v.battery_saver),
             ReducedMotion => return value_label(tr("Reduced motion"), tr(&v.reduced_motion)),
+            ClearOnHover => {
+                return value_label(
+                    &toggle("Clear on hover", v.clear_on_hover),
+                    &self.tip(Some(id)),
+                )
+            }
             HighContrast => return value_label(tr("High contrast"), tr(&v.high_contrast)),
             SummonPause => return value_label(tr("Dodge pause"), &self.summon_pause_text()),
             AppRules => return toggle("Use app rules", v.app_rules_enabled),
@@ -810,18 +867,49 @@ impl Ui {
                     },
                 );
             }
-            ActivityOff => return choice("Off", !v.labels),
-            Labels => return choice("Labels", v.labels && !v.speech_bubbles),
-            Bubbles => return choice("Bubbles", v.labels && v.speech_bubbles),
+            ActivityOff | Labels | Bubbles => {
+                let (name, selected, hint) = match id {
+                    ActivityOff => (
+                        "Off",
+                        !v.labels,
+                        "Your pet still reacts without showing text.",
+                    ),
+                    Bubbles => (
+                        "Bubbles",
+                        v.labels && v.speech_bubbles,
+                        "Show updates in speech bubbles above your pet.",
+                    ),
+                    _ => (
+                        "Labels",
+                        v.labels && !v.speech_bubbles,
+                        "Show brief status updates above your pet.",
+                    ),
+                };
+                return value_label(&choice(name, selected), tr(hint));
+            }
+            StateOnly => {
+                return value_label(
+                    &toggle("State only", v.state_only_captions),
+                    &self.tip(Some(id)),
+                )
+            }
             Connect(i) => {
-                return i18n::format(
+                let action = i18n::format(
                     if v.linked[i] {
                         "Disconnect {name}"
                     } else {
                         "Connect {name}"
                     },
                     &[("name", ["Codex", "Claude Code", "Antigravity"][i])],
-                )
+                );
+                return value_label(
+                    &action,
+                    tr(if v.native_received[i] {
+                        "Native signal received this run"
+                    } else {
+                        "No native signal this run"
+                    }),
+                );
             }
             Api => return toggle("Local API", v.listening),
             Sample(i) => {
@@ -847,7 +935,16 @@ impl Ui {
             }
             ResetColors => "Reset to defaults",
             BubbleDuration => {
-                return value_label(tr("Bubble duration"), tr(v.bubble_duration.name()))
+                return value_label(
+                    &value_label(tr("Bubble duration"), tr(v.bubble_duration.name())),
+                    &self.tip(Some(id)),
+                )
+            }
+            SteadyColors => {
+                return value_label(
+                    &toggle("Steady colors", v.steady_bubble_colors),
+                    &self.tip(Some(id)),
+                )
             }
             WorkTimeout => return value_label(tr("Work timeout"), &self.work_timeout_text()),
             CodexDetails => "Add more activity labels",

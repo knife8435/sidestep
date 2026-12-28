@@ -350,9 +350,14 @@ impl Panel {
                 .iter()
                 .map(|p| &p.id)
                 .ne(view.pets.iter().map(|p| &p.id));
+            let resample = ui.view.steady_bubble_colors != view.steady_bubble_colors
+                || ui.view.contrast != view.contrast;
             let refresh = selected
+                || resample
+                || ui.view.bubble_dark != view.bubble_dark
                 || ui.view.labels != view.labels
                 || ui.view.speech_bubbles != view.speech_bubbles
+                || ui.view.state_only_captions != view.state_only_captions
                 || ui.view.language != view.language
                 || ui.view.bubble_activity.as_ref().map(|a| a.order)
                     != view.bubble_activity.as_ref().map(|a| a.order);
@@ -361,6 +366,12 @@ impl Panel {
                 ui.idle = None;
                 ui.current = None;
                 ui.sprite_color = None;
+            } else if resample {
+                ui.sprite_color = if ui.view.steady_bubble_colors || ui.view.contrast.is_some() {
+                    None
+                } else {
+                    ui.current.as_ref().and_then(Frame::sprite_color)
+                };
             }
             if opacity || selected {
                 ui.sync_preview_opacity();
@@ -524,9 +535,11 @@ impl Panel {
         if changed {
             ui.current = Some(frame.clone());
             ui.sync_preview_opacity();
-            let color = frame.sprite_color();
-            if color != ui.sprite_color {
-                ui.sprite_color = color;
+            let color = ui.bubble_sample();
+            if !ui.view.steady_bubble_colors && ui.view.contrast.is_none() {
+                ui.sprite_color = frame.sprite_color();
+            }
+            if new_book || color != ui.bubble_sample() {
                 ui.sync_bubble();
             }
         }
@@ -814,10 +827,16 @@ impl Panel {
             Badge(n) => self.begin_edit(Edit::Number(n)),
             Track(_) => {}
             Dock(d) => self.emit(Action::Dock(d)),
+            MoveHome => {
+                self.ui.borrow_mut().focus = Some(MoveHome);
+                self.invalidate();
+                self.announce_focus();
+            }
             Fullscreen => self.emit(Action::ToggleFullscreen),
             HideCapture => self.emit(Action::ToggleCapture),
             BatterySaver => self.emit(Action::ToggleBatterySaver),
             ReducedMotion => self.emit(Action::ToggleReducedMotion),
+            ClearOnHover => self.emit(Action::ToggleClearOnHover),
             HighContrast => self.emit(Action::ToggleHighContrast),
             SummonPause => self.emit(Action::CycleSummonPause),
             AppRules => self.emit(Action::ToggleAppRules),
@@ -850,6 +869,7 @@ impl Panel {
                 bubbles: item == Bubbles
                     || (item == ActivityOff && self.ui.borrow().view.speech_bubbles),
             }),
+            StateOnly => self.emit(Action::ToggleStateOnly),
             Connect(i) => self.emit(Action::Connect(i)),
             Endpoint => self.emit(Action::CopyEndpoint),
             Api => self.emit(Action::ToggleApi),
@@ -869,6 +889,7 @@ impl Panel {
             }
             CustomColor(i) => self.begin_edit(Edit::Color(i)),
             ResetColors => self.emit(Action::ResetColors),
+            SteadyColors => self.emit(Action::ToggleSteadyColors),
             BubbleDuration => {
                 let current = self.ui.borrow().view.bubble_duration;
                 let all = DurationMode::ALL;
@@ -903,6 +924,29 @@ impl Panel {
         let Some(id) = focus else { return false };
         if self.ui.borrow().area(id).is_none() {
             return false;
+        }
+        if id == MoveHome {
+            let ui = self.ui.borrow();
+            if ui.recording.is_some() || ui.editing.is_some() {
+                return false;
+            }
+            drop(ui);
+            let step = if unsafe { GetKeyState(VK_SHIFT.into()) } < 0 {
+                1
+            } else {
+                8
+            };
+            let direction = match key {
+                VK_LEFT => Some((-step, 0)),
+                VK_RIGHT => Some((step, 0)),
+                VK_UP => Some((0, -step)),
+                VK_DOWN => Some((0, step)),
+                _ => None,
+            };
+            if let Some((dx, dy)) = direction {
+                self.emit(Action::MoveHome(dx, dy));
+                return true;
+            }
         }
         if let Tab(page) = id {
             let pages = Page::ALL;
@@ -1250,6 +1294,80 @@ mod tests {
             ui.opacity_frame.as_ref().unwrap().pixels.as_ref(),
             &[8, 32, 96, 128]
         );
+    }
+
+    #[test]
+    fn static_preview_updates_caption_and_palette_without_a_new_event() {
+        use crate::activity::{Board, Event};
+        let mut board = Board::default();
+        board.push(Event::signal("codex", "thinking").unwrap(), 0);
+        let panel = Panel::new(null_mut(), null_mut(), 0).unwrap();
+        let frame = Frame::new(1, 1, vec![255, 0, 0, 255]);
+        let blue = frame.sprite_color();
+        let mut view = View {
+            theme: "Follow Sprite".into(),
+            theme_sample: Some(0xffff0000),
+            labels: true,
+            speech_bubbles: true,
+            motion_reduced: true,
+            bubble_activity: board.latest(1).cloned(),
+            ..View::default()
+        };
+        panel.ui.borrow_mut().current = Some(frame);
+        view.steady_bubble_colors = true;
+        panel.sync(view.clone());
+        let bubble = || panel.ui.borrow().preview_bubble.clone().unwrap();
+        let named = bubble();
+        assert_eq!(panel.ui.borrow().bubble_sample(), view.theme_sample);
+        view.state_only_captions = true;
+        panel.sync(view.clone());
+        let compact = bubble();
+        assert!(compact.height < named.height);
+        view.steady_bubble_colors = false;
+        panel.sync(view.clone());
+        assert_eq!(panel.ui.borrow().bubble_sample(), blue);
+        assert_ne!(bubble().pixels, compact.pixels);
+        view.contrast = Some(crate::accessibility::ContrastColors::fallback(true));
+        panel.sync(view.clone());
+        assert_eq!(panel.ui.borrow().bubble_sample(), None);
+        view.contrast = None;
+        view.steady_bubble_colors = true;
+        panel.sync(view.clone());
+        assert_eq!(bubble().pixels, compact.pixels);
+        view.bubble_activity = None;
+        panel.sync(view);
+        assert!(panel.ui.borrow().preview_bubble.is_none());
+    }
+
+    #[test]
+    fn home_keys_only_move_the_home_control_outside_edits_and_recording() {
+        let panel = Panel::new(null_mut(), null_mut(), 0).unwrap();
+        panel.sync(View {
+            size: 112,
+            ..View::default()
+        });
+        panel.activate(MoveHome);
+        for key in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
+            assert!(panel.keyboard(key));
+        }
+        let actions = panel.take_actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::MoveHome(a,0),Action::MoveHome(b,0),Action::MoveHome(0,c),Action::MoveHome(0,d)] if *a < 0 && *b > 0 && *c < 0 && *d > 0)
+        );
+        panel.ui.borrow_mut().editing = Some(Edit::Number(Number::Size));
+        assert!(!panel.keyboard(VK_DOWN));
+        panel.ui.borrow_mut().editing = None;
+        panel.ui.borrow_mut().recording = Some(0);
+        assert!(!panel.keyboard(VK_UP));
+        panel.ui.borrow_mut().recording = None;
+        assert!(panel.keyboard(VK_TAB));
+        assert_ne!(panel.ui.borrow().focus, Some(MoveHome));
+        panel.ui.borrow_mut().focus = Some(Track(Number::Size));
+        assert!(panel.keyboard(VK_RIGHT));
+        assert!(matches!(
+            panel.take_actions().first(),
+            Some(Action::SetSize(_))
+        ));
     }
 
     #[test]

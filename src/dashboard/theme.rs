@@ -145,6 +145,14 @@ impl Palette {
             }
         };
         let dark = luminance(background) < 0.19;
+        let track = readable(border, &[background, panel], 3.);
+        // A transparent idle frame uses the default theme's decorative
+        // border. Follow Sprite also uses that border on interactive controls.
+        let border = if mode == "Follow Sprite" {
+            track
+        } else {
+            border
+        };
         Self {
             dark,
             paper: background,
@@ -160,7 +168,7 @@ impl Palette {
             red: foreground(if dark { 0xfff5a8a1 } else { 0xff9d3935 }),
             pale: foreground(mix(text, background, 36)),
             on_green: readable(background, &[accent], 4.5),
-            track: readable(border, &[background, panel], 3.),
+            track,
             hover,
             close_hover,
             border,

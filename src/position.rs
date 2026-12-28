@@ -134,6 +134,14 @@ impl Monitor {
             below,
         )
     }
+    pub fn work_area(&self) -> OverlayRect {
+        OverlayRect {
+            x: self.left,
+            y: self.top,
+            width: self.right.saturating_sub(self.left),
+            height: self.bottom.saturating_sub(self.top),
+        }
+    }
     pub fn save_drop(&self, profile: &mut Profile, at: POINT) {
         profile.screen = self.name.clone();
         profile.dock = 3;
@@ -155,16 +163,7 @@ pub struct Placement {
 }
 impl Placement {
     pub fn new(area: Monitor, p: &Profile) -> Self {
-        let center = Home::new(
-            OverlayRect {
-                x: area.left,
-                y: area.top,
-                width: area.right.saturating_sub(area.left),
-                height: area.bottom.saturating_sub(area.top),
-            },
-            area.scale,
-            p,
-        );
+        let center = Home::new(area.work_area(), area.scale, p);
         let mut motion = Motion::default();
         motion.reset(center.x as f64, center.min_x as f64, center.max_x as f64);
         Self {

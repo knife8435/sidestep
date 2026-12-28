@@ -1,6 +1,52 @@
 //! Pet centers in desktop coordinates. An odd side leaves the extra pixel
 //! to the right and below the center on all three hosts.
-use crate::{config::Profile, platform::OverlayRect};
+use crate::{
+    config::{Preferences, Profile},
+    platform::OverlayRect,
+};
+
+/// The cleared square is the latch. No pointer samples are retained.
+#[derive(Default)]
+pub struct HoverClear(Option<OverlayRect>);
+
+impl HoverClear {
+    pub fn enabled(prefs: &Preferences, reduced_motion: bool) -> bool {
+        prefs.clear_on_hover && (reduced_motion || !prefs.primary.dodge)
+    }
+
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    /// Pass None on pointer loss, interaction, or when clearing is disabled.
+    /// The entry rectangle is half-open, just like the painted pixels.
+    pub fn update(
+        &mut self,
+        square: OverlayRect,
+        work: OverlayRect,
+        scale: f64,
+        pointer: Option<(i32, i32)>,
+    ) -> bool {
+        let margin = if self.0 == Some(square) {
+            i64::from((8. * scale).round_ties_even().max(1.) as i32)
+        } else {
+            0
+        };
+        let inside = |value: i32, origin: i32, size: i32, start: i32, length: i32| {
+            let value = i64::from(value);
+            let origin = i64::from(origin);
+            let start = i64::from(start);
+            (start..start + i64::from(length)).contains(&value)
+                && (origin - margin..origin + i64::from(size) + margin).contains(&value)
+        };
+        let clear = pointer.is_some_and(|(x, y)| {
+            inside(x, square.x, square.width, work.x, work.width)
+                && inside(y, square.y, square.height, work.y, work.height)
+        });
+        self.0 = clear.then_some(square);
+        clear
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Home {
@@ -12,6 +58,32 @@ pub struct Home {
 }
 
 impl Home {
+    /// Offset the saved center in logical pixels, independently of animation.
+    /// A completely blocked step must leave a dock preset intact.
+    pub fn offset(
+        area: OverlayRect,
+        scale: f64,
+        profile: &Profile,
+        dx: i32,
+        dy: i32,
+    ) -> Option<(i32, i32)> {
+        let home = Self::new(area, scale, profile);
+        let pixels = |delta: i32| {
+            let distance = (f64::from(delta).abs() * scale).round_ties_even() as i32;
+            delta.signum() * distance.max(1)
+        };
+        let half = home.side / 2;
+        let x = home
+            .x
+            .saturating_add(pixels(dx))
+            .clamp(home.min_x, home.max_x);
+        let y = home.y.saturating_add(pixels(dy)).clamp(
+            area.y.saturating_add(half),
+            area.y.saturating_add(area.height.max(1) - home.side + half),
+        );
+        ((x, y) != (home.x, home.y)).then_some((x, y))
+    }
+
     pub fn new(area: OverlayRect, scale: f64, profile: &Profile) -> Self {
         let w = area.width.max(1);
         let h = area.height.max(1);
@@ -46,6 +118,86 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clear_hover_rechecks_entry_after_geometry_change_loss_and_visibility_reset() {
+        let square = OverlayRect {
+            x: -60,
+            y: 10,
+            width: 41,
+            height: 41,
+        };
+        let work = OverlayRect {
+            x: -100,
+            y: 5,
+            width: 100,
+            height: 100,
+        };
+        let mut latch = HoverClear::default();
+        let check = |latch: &mut HoverClear, x, y| latch.update(square, work, 1.25, Some((x, y)));
+        assert!(!check(&mut latch, -19, 10));
+        assert!(check(&mut latch, -20, 50));
+        assert!(check(&mut latch, -10, 60));
+        assert!(!check(&mut latch, -9, 60));
+        assert!(!check(&mut latch, -19, 10));
+        assert!(check(&mut latch, -60, 10));
+        assert!(!check(&mut latch, -60, 4)); // other monitor, inside the margin
+        assert!(check(&mut latch, -60, 10));
+        assert!(!latch.update(square, work, 1.25, None));
+        assert!(!check(&mut latch, -61, 10));
+        assert!(check(&mut latch, -60, 10));
+        assert!(!latch.update(
+            OverlayRect { x: -59, ..square },
+            work,
+            1.25,
+            Some((-60, 10))
+        ));
+        assert!(check(&mut latch, -60, 10));
+        latch.reset();
+        assert!(!check(&mut latch, -61, 10));
+    }
+
+    #[test]
+    fn home_steps_scale_once_and_clamp_odd_sides_to_small_work_areas() {
+        let mut p = Profile::default();
+        p.set_size(113);
+        let area = OverlayRect {
+            x: -1000,
+            y: -800,
+            width: 800,
+            height: 650,
+        };
+        for (scale, step, fine) in [
+            (0.75, 6, 1),
+            (1., 8, 1),
+            (1.25, 10, 1),
+            (1.5, 12, 2),
+            (2., 16, 2),
+        ] {
+            let home = Home::new(area, scale, &p);
+            assert_eq!(
+                Home::offset(area, scale, &p, -8, 0),
+                Some((home.x - step, home.y))
+            );
+            assert_eq!(
+                Home::offset(area, scale, &p, 0, -1),
+                Some((home.x, home.y - fine))
+            );
+        }
+        let tiny = OverlayRect {
+            width: 5,
+            height: 5,
+            ..area
+        };
+        assert_eq!(Home::offset(tiny, 1., &p, 8, 0), None);
+        assert_eq!(Home::offset(tiny, 1., &p, 0, -8), None);
+        let odd = OverlayRect {
+            width: 115,
+            height: 119,
+            ..area
+        };
+        assert_eq!(Home::offset(odd, 1., &p, 8, 8), Some((-942, -738)));
+    }
 
     #[test]
     fn seeded_docks_survive_monitor_changes_at_coordinate_limits() {
