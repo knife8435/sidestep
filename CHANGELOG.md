@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.0.1
+
+- **Rules → Use app rules** pauses matching without deleting your saved apps. Rules stay enabled by default.
+- **Harnesses → Work timeout** keeps the current reaction for 5, 15 or 30 minutes after the last work event. The default remains 5 minutes. Explicit HTTP lifetimes still take precedence.
+- **Accessibility → Dodge pause** keeps the pet still for 700 ms (default), 2 s or 5 s after you bring it home or finish dragging it.
+- Queued captions keep their original deadlines. Expired or muted text clears from Settings and tray tips. Codex model events now handle escaped status text.
+- The local API limits Codex and Claude Code captions to known messages for each state. Other sources can still provide public status text. Sidestep no longer saves temporary signed download queries to disk.
+- Damaged preferences retain valid opt-outs. Screenshot hiding survives a quick Hide/Show, and cancelling a drag after a display change restores a valid home. Improved keyboard announcements and high-contrast icons.
+- Shared dock placement now covers custom positions in the macOS and X11 previews. Updated foreground detection, shortcut ordering and checks for real native executables.
+
+## 1.1.0
+
+- Settings now uses a compact sidebar with **Pet**, **Behavior**, **Rules**, **Harnesses**, **Accessibility** and **System**. The live preview shows the active pet, opacity, motion preference and speech-bubble colors. The tray keeps the everyday visibility, mute, Settings and quit controls.
+- The default **System** theme uses the Sidestep logo’s palette and follows Windows light and dark mode. **Custom** accepts hex colors, **Follow Sprite** builds a palette from the active pet, and High Contrast takes precedence in every theme. The language selector starts with System and English.
+- **Harnesses** adds Temporary, While Active and Always Visible bubble durations. Native Codex permission checks say **Checking permissions…**. New connections include model and tool activity labels. Older connections can add them without changing the original hooks. Prompts, commands and tool output stay out of native messages.
+- Delayed local API requests no longer reopen completed sessions. The Done bubble clears after four seconds even if the animation lasts longer.
+- Settings keeps valid preferences when a field is malformed and preserves a damaged profile before saving defaults. Keyboard focus, high-contrast colors and the space between the bubble and the pet have been improved.
+- Windows **Hide during screenshots** still hides the pet during screenshot selection. The overlays are available to recording and screen sharing when visible.
+- The portable Rust core now shares visibility, motion, cadence, preferences, palettes and local event handling across the desktop adapters. [macOS and Linux X11 overlay previews](docs/PLATFORMS.md) are available for development. Windows remains the release target.
+- Windows release packaging supports [opt-in Authenticode signing](docs/SIGNING.md). macOS has a placeholder for future signing and notarization.
+
 ## 1.0.4
 
 - **Desktop → App rules** hides the pet and its caption while a selected app is in front. Manual Hide and the other visibility settings still apply.

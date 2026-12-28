@@ -28,10 +28,11 @@ try {
     if ($LASTEXITCODE) { throw 'Clippy failed for the single EXE or setup.' }
     & node --test adapters/tests.cjs
     if ($LASTEXITCODE) { throw 'Adapter tests failed.' }
+    & (Join-Path $PSScriptRoot 'test-signing.ps1')
     $env:SIDESTEP_TEST_UPDATE_URL = $null
-    & cargo test --locked --release --features web-setup --bin SidestepSetup
+    & cargo test --locked --release --features web-setup --bin SidestepSetup -- --test-threads=1
     if ($LASTEXITCODE) { throw 'Setup tests failed.' }
-    & cargo test --locked --release --features standalone --bin Sidestep -- config:: hooks:: startup
+    & cargo test --locked --release --features standalone --bin Sidestep -- --test-threads=1 config:: hooks:: startup
     if ($LASTEXITCODE) { throw 'Standalone settings or connection tests failed.' }
     $mock = [Diagnostics.Process]::Start($server)
     $line = $mock.StandardOutput.ReadLineAsync()
@@ -39,7 +40,7 @@ try {
         throw 'The loopback test server did not start.'
     }
     $env:SIDESTEP_TEST_UPDATE_URL = $line.Result
-    & cargo test --locked --release
+    & cargo test --locked --release -- --test-threads=1
     if ($LASTEXITCODE) { throw 'Rust tests failed.' }
     $stats = Invoke-RestMethod -Uri $line.Result.Replace('manifest.json','stats') -NoProxy -TimeoutSec 5
     # Both the engine and the live app do one startup check and one

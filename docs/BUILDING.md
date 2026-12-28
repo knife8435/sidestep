@@ -119,8 +119,8 @@ For Settings and bubble images, set `$env:SIDESTEP_RENDER_DIR` to a scratch fold
 | Render | Documentation image |
 | --- | --- |
 | `Logo-Light-125.png` | `pet.png` |
-| `Logo-Dark-reaction.png` | `agents.png` |
+| `Logo-Light-reaction-125.png` | `agents.png` |
 | `Codex-running-125.png` | `codex.png` |
-| `Logo-Light-behavior.png` | `desktop.png` |
+| `Logo-Light-behavior-125.png` | `desktop.png` |
 | `Sprite-bubble.png` | `bubble-sprite.png` |
 | `Contrast-bubble.png` | `bubble-contrast.png` |

@@ -8,9 +8,13 @@ const states = [
   'reviewing', 'delegating', 'reading', 'editing', 'running', 'searching'
 ];
 const key = /^[a-z0-9][a-z0-9_.-]{0,39}$/;
+const fields = ['source', 'state', 'detail', 'session', 'ttl_seconds'];
 const port = process.env.SIDESTEP_PORT ?? '47321';
 
 function valid(event) {
+  // Never serialize extra properties from a provider's raw hook envelope.
+  if (!event || typeof event !== 'object' || Array.isArray(event) ||
+      Object.keys(event).some(name => !fields.includes(name))) return false;
   const { source, state, detail, session, ttl_seconds: ttl } = event;
   return typeof source === 'string' && source !== 'preview' && key.test(source) &&
     states.includes(state) &&

@@ -4,6 +4,9 @@ use std::{
     process::Command,
 };
 
+#[path = "src/platform/build_native.rs"]
+mod build_native;
+
 // Resolve rc.exe without requiring a Developer Command Prompt.
 fn rc() -> PathBuf {
     if let Some(path) = env::var_os("RC") {
@@ -25,7 +28,33 @@ fn rc() -> PathBuf {
     "rc.exe".into()
 }
 
+fn locales(out: &Path) {
+    println!("cargo:rerun-if-changed=locales");
+    let mut paths: Vec<_> = fs::read_dir("locales")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    paths.sort();
+    let mut source = String::from("[\n");
+    for path in paths {
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        let data = fs::read_to_string(&path).unwrap();
+        assert!(!id.eq_ignore_ascii_case("system"));
+        source.push_str(&format!("    ({id:?}, {data:?}),\n"));
+    }
+    source.push(']');
+    fs::write(out.join("locales.rs"), source).unwrap();
+}
+
 fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    locales(&out);
+    let target = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target != "windows" {
+        build_native::build(&target);
+        return;
+    }
     for path in [
         "assets/pip/Pip.ico",
         "resources/app.manifest",
@@ -36,7 +65,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RC");
     println!("cargo:rerun-if-env-changed=SIDESTEP_RELEASE_NOTICES");
     println!("cargo:rerun-if-env-changed=SIDESTEP_WEB_PAYLOAD");
-    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     // Cargo uses numeric build metadata for the optional Windows revision.
     let cargo = env!("CARGO_PKG_VERSION");
     let version = cargo.replace('+', ".");

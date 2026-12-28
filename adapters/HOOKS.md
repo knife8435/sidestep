@@ -1,6 +1,6 @@
 # Windows hook reference
 
-Start with the [adapter setup and TTLs](README.md). Run the client on the same Windows PC as Sidestep. Enable **Agents → Local API** and optionally **Activity → Bubbles**. Choose one preset below and change every `C:/Sidestep/adapters/` to your local path. Review the commands, then merge only the wanted entries into one settings file. Keep existing hooks and remove only your additions to disconnect.
+Start with the [adapter setup and TTLs](README.md). Run the client on the same Windows PC as Sidestep. Enable **Harnesses → Local API** and optionally **Activity → Bubbles**. Choose one preset below and change every `C:/Sidestep/adapters/` to your local path. Review the commands, then merge only the wanted entries into one settings file. Keep existing hooks and remove only your additions to disconnect.
 
 Each command receives a JSON object on stdin. For example, the Codex input fragment `{"hook_event_name":"PostModelRequest","status":"failed"}` maps to `error`. Never pipe the original payload directly to `/state` as it can contain prompts, file paths and tool output. Sidestep's `thinking` state represents a stage of work inferred from events.
 

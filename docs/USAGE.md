@@ -1,6 +1,6 @@
 # Using Sidestep
 
-This guide covers Sidestep v1.1.0 for Windows x64. If you’re using v1.0.0, follow the [manual upgrade steps](#settings-and-updates) first.
+This guide covers Sidestep v1.1.0.1 for Windows x64. If you’re using v1.0.0 or v1.0.1, follow the [manual upgrade steps](#settings-and-updates) first.
 
 ## First launch
 
@@ -14,7 +14,7 @@ Choose one Windows x64 download from [GitHub Releases](https://github.com/knife8
 To check that your file matches the published release, run this in PowerShell in your download folder before opening the EXE. Set `$tag` to the version you downloaded and `$file` to the matching filename above. This compares the file with the size and SHA-256 digest reported by GitHub and needs internet access.
 
 ```powershell
-$tag = 'v1.1.0'
+$tag = 'v1.1.0.1'
 $file = 'Sidestep-Portable-win-x64.exe'
 $url = "https://api.github.com/repos/knife8435/sidestep/releases/tags/$tag"
 $release = Invoke-RestMethod -Uri $url -ErrorAction Stop
@@ -97,7 +97,11 @@ If a new combination is taken, the previous shortcut keeps working. If a saved b
 
 Under **Settings → Rules**, choose **Add app** and pick a Windows executable. Sidestep hides the pet and its caption while that executable owns the foreground window. Rules match the executable name regardless of case or folder. Two different copies of `game.exe` match the same rule. Switch away to restore the pet if no other hide condition applies. Use **×** to remove a rule. Manual Hide remains in effect until you choose to show the pet.
 
+Turn off **Use app rules** to pause matching without deleting any names. You can edit the list while paused. Turn it back on to check the foreground again. This saves as `AppRulesEnabled` and defaults to on.
+
 Under **Settings → Accessibility**, choose **System**, **On** or **Off** for each preference. **Reduced motion** pauses dodging and shows a still frame for each activity. You can still move the pet manually. A Windows contrast theme always takes precedence, even if **High contrast** is set to **Off** in Sidestep. **On** uses black and white when Windows contrast is inactive. **Pet opacity** applies to the desktop sprite and ranges from 35% to 100%. Click its value to type an exact percentage. Both accessibility preferences default to **System** and opacity defaults to **100%**.
+
+**Dodge pause** holds the pet still after you bring it home or drop it. Choose 700 ms (default), 2 s or 5 s. This saves as `SummonPauseMs`. The separate **Return delay** controls how long the pet waits after dodging.
 
 ## Bring your own pet
 
@@ -129,7 +133,7 @@ Bubble colors follow the visible pixels of the current sprite frame. If there is
 | --- | --- |
 | ![Working message with a warm sprite tint](images/bubble-sprite.png) | ![Working message in black and white](images/bubble-contrast.png) |
 
-**Which coding tools work with bubbles?** Every event source uses the same display settings. Sidestep has **Connect** buttons for Codex, Claude Code and Antigravity. Their standard hooks send the agent and action. For another tool, configure a [command hook or MCP adapter](../adapters/README.md) or [send a local event](#send-a-local-event) with optional `detail` text. Sidestep displays the detail as supplied.
+**Which coding tools work with bubbles?** Every event source uses the same display settings. Sidestep has **Connect** buttons for Codex, Claude Code and Antigravity. Their standard hooks send the agent and action. Other tools can use a [command hook or MCP adapter](../adapters/README.md) or [send a local event](#send-a-local-event) with a short public status.
 
 ![Harness connections and reaction preview](images/agents.png)
 
@@ -148,7 +152,9 @@ Review new commands in Codex and start a fresh **local** thread. Sidestep choose
 
 **Checking permissions…** means Codex started a permission check. With **Approve for me**, the reviewer can resolve it automatically. Check Codex itself to see whether it needs a decision from you. Claude Code and HTTP approval events keep their original wording.
 
-**Why is my pet quiet during a long task?** The four standard hooks send **Working…** once per prompt. The extra hooks provide updates between the prompt and completion. Choose **While Active** to keep the current bubble visible. Each work event refreshes the five-minute safety timeout. Native signals carry no thread ID, so events from overlapping threads or independent background hooks can arrive out of order.
+**Why is my pet quiet during a long task?** The four standard hooks send **Working…** once per prompt. The extra hooks provide updates between the prompt and completion. Choose **While Active** to keep the current bubble visible, or **Always Visible** to also show Idle between tasks. Native signals carry no thread ID, so overlapping threads can replace each other's status.
+
+**Harnesses → Work timeout** sets how long the animation and active bubble can continue without another progress event. Choose 5 (default), 15 or 30 minutes. Each new work event uses the current choice and renews the deadline. A silent task can still time out. This saves as `WorkTimeoutMinutes`. Approval checks have a separate two-minute limit. Temporary text, preview reactions, completion and explicit HTTP lifetimes keep their own timers.
 
 **Older Windows connection failing in PowerShell?** If the command starts with `"C:/`, PowerShell treats the quoted path as a string and rejects `--signal`. In Sidestep, choose **Disconnect**, then **Connect** for Codex. Review the commands and start a new local thread. The corrected form keeps the drive prefix outside the quotes, as in `C:/"Desktop Pets/Sidestep.exe" --signal codex working`.
 
@@ -167,7 +173,7 @@ If these signals work, check the client’s hook review status and executable pa
 
 Enable **Harnesses → Local API**. The default address is `http://127.0.0.1:47321/state`. Click the port to change it or the address to copy it.
 
-This endpoint accepts POST requests only. Opening it in a browser sends GET and returns HTTP 404 with `{"ok":false}` even when the pet is reacting. A successful POST acknowledges that Sidestep queued the event. To check built-in hooks, watch the pet or the tray tooltip.
+This endpoint accepts POST requests only. Opening it in a browser sends GET and returns HTTP 404 with `{"ok":false}` even when the pet is reacting. A successful POST acknowledges receipt. A delayed request that a newer update already superseded can be acknowledged without replaying it. To check built-in hooks, watch the pet or, with captions enabled, the tray tooltip.
 
 Try a three-second event in PowerShell.
 
@@ -184,7 +190,7 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:47321/state' -Method Post -ContentType 
 
 A successful POST returns `{"ok":true}`. After three seconds the pet returns to idle or the next active event. Supported states include `idle`, `flee`, `thinking`, `working`, `reading`, `editing`, `running`, `searching`, `delegating`, `reviewing`, `needs_approval`, `interrupted`, `error` and `done`. Sending `idle` clears the matching source and session. An optional `ttl_seconds` can be any number above 0 through 3600. Keep the JSON body within 8 KiB.
 
-The listener is off by default. It accepts loopback connections without authentication, so other local programs can send statuses while it is enabled. Keep private information out of `detail`. For shell, Node and MCP examples, see the [adapter guide](../adapters/README.md). Use one connection method per client to avoid duplicate events.
+The listener is off by default. It accepts loopback connections without authentication, so other local programs can send statuses while it is enabled. For Codex (including CLI and Desktop) and Claude Code, Sidestep accepts only the preset's fixed messages for each state. Other details from these clients fall back to the generic state label. Other sources can show their own public `detail` as written. Keep personal information out of every field. For shell, Node and MCP examples, see the [adapter guide](../adapters/README.md). Use one connection method per client to avoid duplicate events.
 
 ## Settings and updates
 
@@ -201,9 +207,9 @@ If you see **Could not save preferences**, check that the file and folder are wr
 
 Sidestep checks [GitHub Releases](https://github.com/knife8435/sidestep/releases) on startup at most once every 24 hours. Turn off **System → Check on startup** to disable background checks. **Check for updates** still works manually. An empty `UpdateUrl` disables both kinds of request. The pet works offline.
 
-**Coming from v1.0.0?** Download the new release manually. [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
+**Coming from v1.0.0 or v1.0.1?** Download v1.1.0.1 manually. Support for four-part hotfix tags starts with v1.0.2. [Verify the download](#first-launch) and quit Sidestep from the tray. For Portable, replace the EXE under the same name and keep `data\`. For an installed copy, run the matching Online Setup.
 
-**Coming from v1.0.1–v1.0.4?** Choose **Tray → Updates → Check for updates** in your old copy. Reopen the tray, select the offered version and choose **Update and restart**. From v1.1.0 onward, find the same checks in **System**. Confirm the version to begin. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement. Starting with v1.0.2, this also works for four-part hotfix tags.
+**Coming from v1.0.2–v1.1.0?** Choose **Tray → Updates → Check for updates**. In v1.1.0, you can also check from **System**. Select the offered version, choose **Update and restart** and confirm. Sidestep rechecks the GitHub release and verifies the download’s size, Windows x64 format and SHA-256 digest. A changed release, failed download or checksum mismatch stops the update before replacement.
 
 - **Portable** keeps the EXE name, `data\` and any `Sidestep.portable` marker. Sidestep restarts from the new EXE and tries to restore the old one if launch fails. For manual recovery, quit the app, move the new EXE aside and copy `data\updates\<version>\previous.bak` back to the original EXE path and filename.
 - **Installed** opens the verified Setup and closes Sidestep. Setup downloads the matching app, checks it against the digest embedded in Setup, then upgrades and verifies the installation before restarting Sidestep. If you cancel, reopen Sidestep from Start. If Windows asks for a reboot, restart Windows first.

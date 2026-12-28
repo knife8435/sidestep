@@ -1,11 +1,11 @@
 # Sidestep adapters for Windows
 
-**Choose one connection per client.** Sidestep’s **Agents → Connect** uses native Windows signals for Codex, Claude Code and Antigravity. Those connections work with the local API off. The optional presets below use HTTP for more lifecycle events and short speech bubble messages.
+**Choose one connection per client.** Sidestep’s **Harnesses → Connect** uses native Windows signals for Codex, Claude Code and Antigravity. Those connections work with the local API off. The optional presets below use HTTP for more lifecycle events and short speech bubble messages.
 
 ## Set up one HTTP preset
 
 1. Keep this entire `adapters` folder at a stable path, such as `C:\Sidestep\adapters`. Make sure the client can run Node.js 18 or newer. No npm install is needed.
-2. In Sidestep enable **Agents → Local API**. It starts off. Choose **Activity → Bubbles** and try **Waiting**. The default URL is `http://127.0.0.1:47321/state`. For a different port, set `SIDESTEP_PORT` to the same number in the environment of the client before launching it.
+2. In Sidestep enable **Harnesses → Local API**. It starts off. Choose **Activity → Bubbles** and try **Waiting**. The default URL is `http://127.0.0.1:47321/state`. For a different port, set `SIDESTEP_PORT` to the same number in the environment of the client before launching it.
 3. Run a preview from the folder containing `adapters`. Replace `codex` with another name from the table to select that preset. The preview prints JSON with the local path filled in, or a command for Aider. It never opens or writes a client profile.
 
 ```powershell
@@ -39,7 +39,9 @@ Back up the target file. Review the preview and **merge** the event arrays at th
 | Interruption or limit | Turn cancelled | `interrupted` | 6 |
 | Stop or ready | Turn finished | `done` | 5 |
 
-The TTL controls activity lifetime. The desktop text usually fades after 5.5 seconds, or up to 18 seconds for approval. A later update can replace it sooner. The listener accepts unauthenticated requests only on IPv4 loopback. Keep the sender and Sidestep on the same machine. Remote services cannot use their own loopback address to reach your pet.
+The presets send an explicit TTL, which takes precedence over **Harnesses → Work timeout**. Labels and Temporary bubbles usually fade after 5.5 seconds, or up to 18 seconds for approval. While Active can last until the TTL expires. Done text lasts up to four seconds. Always Visible shows Idle between events. A later update can replace a message sooner.
+
+The listener accepts unauthenticated requests only on IPv4 loopback. Keep the sender and Sidestep on the same machine. Sidestep v1.1.0.1 filters Codex, Codex CLI, Codex Desktop and Claude Code messages before delivery to the UI. Only the fixed messages paired with their preset states pass through. Other text from those sources falls back to the generic status. Other clients can supply public captions. Keep prompts, tool output, commands and paths out of every payload.
 
 Most Codex hooks run in the background. [Codex `Stop`](HOOKS.md#codex-cli-and-desktop) runs synchronously so `codex exec` waits for the handler before exiting. Synchronous hooks may briefly wait for Node startup and delivery. The receiver limits stdin to 2 MiB and 350 ms, and caps the HTTP exchange at 100 ms. The destination is always `127.0.0.1` without proxies or redirects. Invalid JSON, unsupported event names and unavailable listeners are silent no-ops with exit code 0. Gemini receives a neutral `{}` on stdout. The other presets output nothing.
 

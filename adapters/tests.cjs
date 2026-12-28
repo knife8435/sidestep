@@ -254,6 +254,14 @@ test('Status fields are bounded', () => {
   assert.ok(!valid({ ...event, detail: 'x'.repeat(161) }));
 });
 
+test('The shared sender rejects extra harness fields before serialization', () => {
+  const status = { source: 'codex', state: 'working' };
+  for (const name of ['prompt', 'command', 'cwd', 'tool_input', 'file_path', 'reasoning', 'session_id'])
+    assert.equal(valid({ ...status, [name]: 'synthetic' }), false);
+  for (const malformed of [null, [], 5, 'working']) assert.equal(valid(malformed), false);
+  assert.ok(valid({ ...status, detail: 'Starting a turn', session: 't1', ttl_seconds: 300 }));
+});
+
 test('Unavailable pet leaves commands silent and MCP responsive', async t => {
   const box = await inbox(t);
   await box.close();

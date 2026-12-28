@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "sidestep"
-version = "1.0.4"
+version = "1.1.0+1"
 dependencies = [
  "serde",
  "serde_json",

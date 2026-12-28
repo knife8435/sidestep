@@ -1,6 +1,6 @@
 # More Windows integrations
 
-Use [the adapter setup](README.md) first. Enable **Agents → Local API** on the PC running the client. The examples assume Node.js is on PATH and the adapters live in `C:/Sidestep/adapters/`. Change that path before use. Only run commands you have reviewed.
+Use [the adapter setup](README.md) first. Enable **Harnesses → Local API** on the PC running the client. The examples assume Node.js is on PATH and the adapters live in `C:/Sidestep/adapters/`. Change that path before use. Only run commands you have reviewed.
 
 ## GitHub Copilot CLI
 

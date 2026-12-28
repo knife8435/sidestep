@@ -12,6 +12,8 @@ $platform = 'x86_64-pc-windows-msvc'
 $binary = 'Sidestep'
 $portableName = 'Sidestep-Portable-win-x64.exe'
 $setupName = 'Sidestep-Setup-win-x64.exe'
+. (Join-Path $PSScriptRoot 'sign-windows.ps1')
+$signing = Get-SidestepSigning
 
 # Read the notices from the actual locked dependency sources, including any
 # extra Unicode or NOTICE files. Stop if a new license needs manual review.
@@ -123,6 +125,7 @@ $stage = [IO.Directory]::CreateDirectory((Join-Path $out $stageName)).FullName
 $previousFlags = $env:CARGO_ENCODED_RUSTFLAGS
 $previousPin = $env:SIDESTEP_WEB_PAYLOAD
 $previousNotices = $env:SIDESTEP_RELEASE_NOTICES
+$previousTestFeed = $env:SIDESTEP_TEST_UPDATE_URL
 Push-Location -LiteralPath $root
 try {
     $compiler = & rustc -vV
@@ -149,9 +152,11 @@ try {
     $env:SIDESTEP_WEB_PAYLOAD = $null
     $env:SIDESTEP_RELEASE_NOTICES = $null
     if ($Verify) {
-        & cargo test --release --locked --bin Sidestep
+        $env:SIDESTEP_TEST_UPDATE_URL = $null
+        & (Join-Path $PSScriptRoot 'test-signing.ps1')
+        & cargo test --release --locked --lib --bin Sidestep -- --test-threads=1
         if ($LASTEXITCODE) { throw 'Sidestep release tests failed.' }
-        & cargo test --release --locked --features web-setup --bin SidestepSetup
+        & cargo test --release --locked --features web-setup --bin SidestepSetup -- --test-threads=1
         if ($LASTEXITCODE) { throw 'Setup release tests failed.' }
     }
 
@@ -167,6 +172,7 @@ try {
     # The MSI adds a local marker so the installed copy uses Local AppData.
     Build-SidestepBinary $binary $portableName 'standalone'
     $exe = Join-Path $stage $portableName
+    Protect-SidestepArtifact $signing $exe
     $source = [IO.Directory]::CreateDirectory((Join-Path $stage 'files')).FullName
     [IO.File]::Copy($exe,(Join-Path $source 'Sidestep.exe'))
     [IO.File]::WriteAllText((Join-Path $source 'Sidestep.installed'), 'Sidestep installed', [Text.Encoding]::ASCII)
@@ -176,9 +182,12 @@ try {
         sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
     }
     [IO.File]::WriteAllText((Join-Path $stage 'payload.json'), ($pin | ConvertTo-Json -Compress -Depth 4))
-    & (Join-Path $PSScriptRoot 'setup-msi.ps1') -Files $source -OutputPath (Join-Path $stage 'Sidestep.msi') -Verify:$Verify
+    $msi = Join-Path $stage 'Sidestep.msi'
+    & (Join-Path $PSScriptRoot 'setup-msi.ps1') -Files $source -OutputPath $msi -Verify:$Verify
+    Protect-SidestepArtifact $signing $msi
     $env:SIDESTEP_WEB_PAYLOAD = $stage
     Build-SidestepBinary 'SidestepSetup' $setupName 'web-setup'
+    Protect-SidestepArtifact $signing (Join-Path $stage $setupName)
 
     $downloads = @($portableName,$setupName)
     $sums = foreach ($name in $downloads) {
@@ -195,6 +204,7 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $previousFlags
     $env:SIDESTEP_WEB_PAYLOAD = $previousPin
     $env:SIDESTEP_RELEASE_NOTICES = $previousNotices
+    $env:SIDESTEP_TEST_UPDATE_URL = $previousTestFeed
     Pop-Location
     $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
     if ([IO.Path]::GetDirectoryName($resolved) -eq [IO.Path]::TrimEndingDirectorySeparator($out) -and

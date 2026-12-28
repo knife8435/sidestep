@@ -7,21 +7,27 @@
 <p align="center">A desktop pet that gives your cursor some room.</p>
 
 <p align="center">
-  <strong><a href="https://github.com/knife8435/sidestep/releases/tag/v1.1.0">v1.1.0 · The Overhaul</a></strong> · Windows x64
+  <strong><a href="https://github.com/knife8435/sidestep/releases/tag/v1.1.0.1">v1.1.0.1</a></strong> · Windows x64
 </p>
 
 <p align="center">
-  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-Setup-win-x64.exe">Online Setup</a> ·
-  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-Portable-win-x64.exe">Portable EXE</a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0.1/Sidestep-Setup-win-x64.exe">Online Setup</a> ·
+  <a href="https://github.com/knife8435/sidestep/releases/download/v1.1.0.1/Sidestep-Portable-win-x64.exe">Portable EXE</a> ·
   <a href="docs/USAGE.md">User guide</a> ·
   <a href="docs/PETS.md">Make a pet</a>
 </p>
 
 Meet Pip. Move your pointer close and Pip scoots aside. Once the pointer moves away, Pip returns home. The overlay lets clicks pass through to the windows underneath. Pip runs offline with no account, API key, or coding tool required. You can also connect an agent to see its activity on your desktop.
 
-## A look at v1.1.0
+## What's new in v1.1.0.1
 
-The redesigned Windows Settings window puts **Pet**, **Behavior**, **Rules**, **Harnesses**, **Accessibility**, and **System** in a sidebar. The live preview shows how your pet looks with the current opacity, motion, and bubble colors.
+This hotfix improves recovery from damaged preferences, keeps expired captions out of Settings and tray tips, and adds three controls.
+
+- **Rules → Use app rules** pauses automatic hiding for specific apps without deleting your list.
+- **Harnesses → Work timeout** clears work status after 5, 15, or 30 minutes without a progress event. Choose a longer timeout for quiet tasks.
+- **Accessibility → Dodge pause** keeps Pip still for 700 ms, 2 seconds, or 5 seconds after you bring Pip home or finish dragging.
+
+## Windows Settings
 
 <table>
   <tr>
@@ -61,25 +67,23 @@ The redesigned Windows Settings window puts **Pet**, **Behavior**, **Rules**, **
 
 Left-click Sidestep's tray icon to open Settings. Hold **Shift** or **Alt** and drag Pip to save a new home. Use **Rules** to hide Pip when specific apps are in front, or **Accessibility** to adjust opacity and motion. Import a GIF, WebP, PNG frame sequence, or [Petdex link](docs/PETS.md#import-from-petdex) from the **Pet** page.
 
-Already on v1.0.1–v1.0.4? Use **Tray → Updates → Check for updates**. In v1.1.0, update checks are also available under **System**. See [upgrade and verification instructions](docs/USAGE.md#settings-and-updates) if you prefer to update manually.
+**Upgrading?** From v1.1.0, choose **System → Check for updates**. From v1.0.2–v1.0.4, use **Tray → Updates → Check for updates**. If you're running v1.0.0 or v1.0.1, [upgrade manually](docs/USAGE.md#settings-and-updates) because those versions predate four-part release tags.
 
 ## Optional agent activity
 
-Open **Harnesses** to connect **Codex**, **Claude Code**, or **Antigravity**. Choose **Off**, **Labels**, or **Bubbles**. Bubbles offer three durations. **Temporary** fades after a short time, **While Active** stays through the current activity, and **Always Visible** shows a quiet bubble between events.
+Open **Harnesses** to connect **Codex**, **Claude Code**, or **Antigravity**. Choose **Off**, **Labels**, or **Bubbles**. **Temporary** fades after a short time, **While Active** lasts until work ends or times out, and **Always Visible** shows a quiet Idle bubble between events.
 
 Codex can show fixed labels for thinking, commands, reads, edits, searches, and results. Already connected? Choose **Add more activity labels** and review the new hooks in Codex. Native Codex labels do not display or log prompts, command contents, file paths, tool output, or reasoning. **Checking permissions…** means a check is underway. Look in Codex to see whether it needs your input.
 
-Built-in connections work without Node.js or the HTTP API. Other tools can use the [opt-in adapters](adapters/README.md) or [send a local event](docs/USAGE.md#send-a-local-event). The local API is off by default. If you enable it, only send text you're comfortable displaying in a bubble.
+Built-in connections work without Node.js or the HTTP API. Other tools can use the [opt-in adapters](adapters/README.md) or [send a local event](docs/USAGE.md#send-a-local-event). The local API is off by default. When enabled, it limits Codex and Claude Code captions to preset messages. Other sources can display custom text, so only send details you're comfortable showing on screen.
 
 ## Source and platform previews
 
-Windows x64 is the supported desktop release. For the v1.1.0 code, use the [versioned source archive](https://github.com/knife8435/sidestep/releases/download/v1.1.0/Sidestep-1.1.0-preview-source.zip). The GitHub `main` snapshot checked for this update still declares v1.0.4.
+Windows x64 is the supported desktop release. To build it, extract the [v1.1.0.1 source ZIP](https://github.com/knife8435/sidestep/archive/refs/tags/v1.1.0.1.zip), follow the [Windows build guide](docs/BUILDING.md), and run `cargo build --locked --release` from the directory containing `Cargo.toml`.
 
-The v1.1.0 source archive includes time-limited **macOS** and **Linux X11** overlay previews. Build on the target machine using the [platform guide](docs/PLATFORMS.md#build-and-run-the-preview). The previews show Pip and exercise overlay behavior without the Windows Settings UI, desktop bubbles, native hook installation, or updater. Linux needs composited X11. The published Linux tarball is a simulation fixture. Use the source archive to try the overlay.
+The same source includes time-limited **macOS** and **Linux X11** overlay previews. Follow the [platform guide](docs/PLATFORMS.md#build-and-run-the-preview) to build on the target machine. The previews show Pip without the Windows Settings UI, desktop bubbles, native hook installation, or updater. Linux needs composited X11. The older v1.1.0 Linux tarball contains only a simulation script.
 
-On Windows, extract the v1.1.0 source archive and follow the [build guide](docs/BUILDING.md) to set up Rust and the native build tools. Then run `cargo build --locked --release` from the directory containing `Cargo.toml`.
-
-[Report a bug](https://github.com/knife8435/sidestep/issues) · [v1.1.0 release notes](https://github.com/knife8435/sidestep/releases/tag/v1.1.0)
+[Report a bug](https://github.com/knife8435/sidestep/issues) · [v1.1.0.1 release notes](https://github.com/knife8435/sidestep/releases/tag/v1.1.0.1)
 
 ## License
 
